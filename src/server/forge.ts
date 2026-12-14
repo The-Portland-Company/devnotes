@@ -1527,10 +1527,14 @@ export function createDevNotesServerHandler(options: DevNotesServerOptions) {
     throw new Error('DevNotes server helpers require forge.baseUrl.');
   }
 
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') {
+  const rawFetch = options.fetch ?? globalThis.fetch;
+  if (typeof rawFetch !== 'function') {
     throw new Error('DevNotes server helpers require a fetch implementation.');
   }
+  // Bind to the global scope. In a Worker/ServiceWorker, calling native fetch
+  // with any other receiver (e.g. as context.fetchImpl(...)) throws
+  // "Illegal invocation".
+  const fetchImpl = rawFetch.bind(globalThis);
 
   // Lives for the life of the handler, i.e. the life of the server process.
   const cache = createForgeCache();
