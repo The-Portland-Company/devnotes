@@ -25,10 +25,13 @@ export interface ForgeProofUploadOptions {
 export function createForgeProofUploadHandler(
   options: ForgeProofUploadOptions,
 ): DevNotesUploadHandler {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') {
+  const rawFetch = options.fetch ?? globalThis.fetch;
+  if (typeof rawFetch !== 'function') {
     throw new Error('createForgeProofUploadHandler requires a fetch implementation.');
   }
+  // Bind to the global scope so it works inside a Worker/ServiceWorker, where
+  // native fetch called with a non-global receiver throws "Illegal invocation".
+  const fetchImpl = rawFetch.bind(globalThis);
   const base = options.forgeBaseUrl.replace(/\/$/, '');
   const path = options.path || '/api/proof/upload';
 
