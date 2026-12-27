@@ -97,9 +97,10 @@ export default function DevNotesOverlay({
   // Set crosshair cursor on body when task management is enabled and form not open
   useEffect(() => {
     if (isEnabled && !showPendingForm) {
+      const hostCursor = document.body.style.cursor;
       document.body.style.cursor = 'crosshair';
       return () => {
-        document.body.style.cursor = '';
+        document.body.style.cursor = hostCursor;
       };
     }
     return undefined;
@@ -141,6 +142,7 @@ export default function DevNotesOverlay({
 
       const target = e.target as HTMLElement;
       if (
+        target.closest('[data-devnotes-ui]') ||
         target.closest('[data-bug-form]') ||
         target.closest('[data-bug-dot]') ||
         target.closest('[data-bug-menu]') ||
@@ -296,8 +298,7 @@ export default function DevNotesOverlay({
   if (role === 'none') return null;
 
   // Step dots + the story recorder render independently of bug-creation mode.
-  // The recorder uses position:fixed so it needs no container; step dots are
-  // portalled into the dot container alongside bug dots.
+  // Both are portalled into the DevNotes layer, like everything else here.
   const sharedLayer = (
     <>
       <DevNotesStoryRecorder />
@@ -330,19 +331,19 @@ export default function DevNotesOverlay({
     return (
       <>
         {sharedLayer}
-        {showTasksAlways && dotContainer &&
+        {dotContainer &&
           createPortal(
             <>
-              {visiblePageReports.map((report) => (
-                <div key={report.id} data-bug-dot style={{ pointerEvents: 'auto' }}>
-                  <DevNotesDot report={report} />
-                </div>
-              ))}
+              {showTasksAlways &&
+                visiblePageReports.map((report) => (
+                  <div key={report.id} data-bug-dot style={{ pointerEvents: 'auto' }}>
+                    <DevNotesDot report={report} />
+                  </div>
+                ))}
               {renderOpenedReportModal()}
             </>,
             dotContainer
           )}
-        {!dotContainer && renderOpenedReportModal()}
       </>
     );
   }
@@ -363,7 +364,7 @@ export default function DevNotesOverlay({
     <>
       {/* Visual indicator that task management is enabled */}
       <div
-        style={{ position: 'absolute', bottom: 16, left: '50%', transform: 'translateX(-50%)', zIndex: 9991, pointerEvents: 'auto' }}
+        style={{ position: 'absolute', bottom: 16, left: '50%', transform: 'translateX(-50%)', zIndex: 9989, maxWidth: 'calc(100% - 152px)', pointerEvents: 'auto' }}
         className="bg-red-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2"
       >
         {pendingDot && !showPendingForm ? <FiMove /> : <FiCrosshair />}

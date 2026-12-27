@@ -1,4 +1,5 @@
 import type { Task } from '../types';
+import { redactQuery } from './urlSecrets';
 
 export type BugAnchorMetadata = {
   targetSelector: string | null;
@@ -13,7 +14,8 @@ export type BugPositionPayload = BugAnchorMetadata & {
 
 /**
  * Normalize a page URL for bug report storage.
- * Strips hash fragments and trailing slashes. Preserves all query params.
+ * Strips hash fragments and trailing slashes. Keeps query params, but replaces
+ * the values of those that look like secrets.
  */
 export const normalizePageUrl = (value: string): string => {
   const trimmed = value.trim();
@@ -23,8 +25,7 @@ export const normalizePageUrl = (value: string): string => {
   const withoutTrailing = rawPath.replace(/\/+$/, '') || '/';
 
   if (queryString) {
-    const params = new URLSearchParams(queryString);
-    const normalizedQuery = params.toString();
+    const normalizedQuery = redactQuery(queryString);
     if (normalizedQuery) {
       return `${withoutTrailing}?${normalizedQuery}`;
     }

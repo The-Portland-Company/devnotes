@@ -51,6 +51,11 @@ export function createNextDevNotesProxy(
 }
 
 export {
+  createSnapShootShareUploadHandler,
+  type SnapShootShareUploadOptions,
+  type SnapShootShareAttachment,
+} from './snapShootShare';
+export {
   createForgeProofUploadHandler,
   type ForgeProofUploadOptions,
 } from './proofUpload';

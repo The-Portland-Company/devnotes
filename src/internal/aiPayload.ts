@@ -183,7 +183,9 @@ export function formatAiFixPayloadForCopy(payload: AiFixPayload): string {
     diagnostic_context: payload.context.capture_context
       ? {
           browser: payload.context.capture_context.browser.name,
+          url: payload.context.capture_context.url ?? null,
           viewport: payload.context.capture_context.viewport,
+          screen: payload.context.capture_context.screen ?? null,
           timezone: payload.context.capture_context.timezone,
         }
       : null,

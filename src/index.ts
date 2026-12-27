@@ -42,6 +42,8 @@ export type {
   TaskList,
   TaskCaptureContext,
   DevNotesAttachment,
+  DevNotesAttachmentStorage,
+  DevNotesAppIdentity,
   DevNotesUser,
   DevNotesConfig,
   DevNotesRole,

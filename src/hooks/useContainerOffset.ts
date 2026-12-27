@@ -15,32 +15,26 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 let sharedContainer: HTMLDivElement | null = null;
 let refCount = 0;
 
-function syncBodyStyles(el: HTMLDivElement) {
-  const bodyStyles = getComputedStyle(document.body);
-  el.style.fontFamily = bodyStyles.fontFamily;
-  el.style.color = bodyStyles.color;
-  el.style.fontSize = bodyStyles.fontSize;
-  el.style.lineHeight = bodyStyles.lineHeight;
-}
-
 function getOrCreateContainer(): HTMLDivElement {
   if (sharedContainer) return sharedContainer;
 
   const el = document.createElement('div');
   el.setAttribute('data-devnotes-layer', '');
+  // Every rule in dist/styles.css is scoped to this attribute, including the
+  // base font and colours: DevNotes never takes its look from the host page.
+  el.setAttribute('data-devnotes-ui', '');
   el.style.cssText = [
     'position:fixed',
     'top:0',
     'left:0',
-    'width:100vw',
+    'width:100%',
     'height:100vh',
+    // Where supported: excludes the mobile browser bar the launcher would hide behind.
+    'height:100dvh',
     'pointer-events:none',
     'z-index:2147483646',
     'overflow:visible',
   ].join(';');
-
-  // Copy body's inherited text styles so portaled content matches the host app
-  syncBodyStyles(el);
 
   return el;
 }
@@ -69,7 +63,6 @@ export function useDevNotesContainer() {
     const recalc = () => {
       const r = el.getBoundingClientRect();
       offsetRef.current = { x: r.left, y: r.top };
-      syncBodyStyles(el);
     };
 
     // When the fixed layer is inside a transformed containing block, its

@@ -249,6 +249,7 @@ export default function DevNotesDot({ report }: DevNotesDotProps) {
     <>
       {/* Dot with hover tooltip */}
       <div
+        data-devnotes-ui
         className="group"
         style={{
           position: 'absolute',
@@ -363,10 +364,11 @@ export default function DevNotesDot({ report }: DevNotesDotProps) {
       {isFormOpen && (
         <>
           <div
+            data-devnotes-ui
             style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.3)', zIndex: 9998, pointerEvents: 'auto' }}
             onClick={() => setIsFormOpen(false)}
           />
-          <div style={{ position: 'absolute', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', padding: 16 }}>
+          <div data-devnotes-ui style={{ position: 'absolute', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', padding: 16 }}>
             <div className="pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl" data-bug-form>
               <DevNotesForm
                 pageUrl={report.page_url}

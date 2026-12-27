@@ -21,14 +21,33 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var express_exports = {};
 __export(express_exports, {
   createExpressDevNotesHandler: () => createExpressDevNotesHandler,
-  createExpressDevNotesProxy: () => createExpressDevNotesProxy
+  createExpressDevNotesProxy: () => createExpressDevNotesProxy,
+  createForgeProofUploadHandler: () => createForgeProofUploadHandler,
+  createSnapShootShareUploadHandler: () => createSnapShootShareUploadHandler
 });
 module.exports = __toCommonJS(express_exports);
+
+// src/internal/appIdentity.ts
+function toSafeHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 // src/server/forge.ts
 var DEFAULT_BASE_PATH = "/api/devnotes";
 var DEVNOTES_META_MARKER = "[DEVNOTES_META:";
-var DEVNOTES_DEFAULT_TYPE_NAMES = ["Bug", "Feature Request", "UI Issue", "Performance"];
+var DEVNOTES_DEFAULT_TYPE_NAMES = [
+  "Bug",
+  "Revision Request",
+  "Feature Request",
+  "General Feedback"
+];
+var PRESET_TYPE_PREFIX = "preset:";
 var DEVNOTES_DEFAULT_TASK_LIST_NAME = "General";
 var UpstreamForgeError = class extends Error {
   constructor(path, baseUrl, response) {
@@ -350,7 +369,27 @@ function parseLegacyDevNotesDescription(description) {
     creator_name: values.get("created by") || ""
   };
 }
+function normalizeReportAttachments(value) {
+  if (!Array.isArray(value)) return null;
+  const attachments = value.flatMap((item) => {
+    const record = coerceObject(item);
+    const url = toSafeHttpUrl(record.url);
+    if (!url) return [];
+    return [
+      {
+        name: normalizeNonEmptyString(record.name) || "Attachment",
+        url,
+        type: normalizeNonEmptyString(record.type),
+        mime_type: normalizeNonEmptyString(record.mime_type),
+        size_bytes: typeof record.size_bytes === "number" ? record.size_bytes : null,
+        storage_provider: normalizeNonEmptyString(record.storage_provider)
+      }
+    ];
+  });
+  return attachments.length > 0 ? attachments : null;
+}
 function buildDevNotesReportMeta(report) {
+  const attachments = normalizeReportAttachments(report.attachments);
   return {
     kind: "report",
     version: 1,
@@ -376,7 +415,8 @@ function buildDevNotesReportMeta(report) {
     approved: normalizeForgeBoolean(report.approved),
     ai_ready: normalizeForgeBoolean(report.ai_ready),
     ai_description: report.ai_description === null || report.ai_description === void 0 ? null : String(report.ai_description),
-    response: report.response === null || report.response === void 0 ? null : String(report.response)
+    response: report.response === null || report.response === void 0 ? null : String(report.response),
+    ...attachments ? { attachments } : {}
   };
 }
 function isDevNotesForgeTask(task) {
@@ -600,14 +640,27 @@ function buildTaskListsFromMetadata(comments) {
     updated_at: String(item.meta.updated_at || item.updated_at)
   }));
 }
+var sameTypeName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function buildReportTypesFromMetadata(comments) {
-  return comments.filter((item) => item.meta.kind === "report_type").sort((a, b) => String(a.meta.name || "").localeCompare(String(b.meta.name || ""))).map((item) => ({
+  const stored = comments.filter((item) => item.meta.kind === "report_type").map((item) => ({
     id: item.id,
     name: String(item.meta.name || ""),
     is_default: normalizeForgeBoolean(item.meta.is_default),
     created_by: item.meta.created_by === null || item.meta.created_by === void 0 ? null : String(item.meta.created_by),
     created_at: String(item.meta.created_at || item.created_at)
   }));
+  const presets = DEVNOTES_DEFAULT_TYPE_NAMES.filter(
+    (name) => !stored.some((type) => sameTypeName(type.name, name))
+  ).map(
+    (name) => ({
+      id: `${PRESET_TYPE_PREFIX}${name.toLowerCase().replace(/ /g, "-")}`,
+      name,
+      is_default: true,
+      created_by: null,
+      created_at: (/* @__PURE__ */ new Date(0)).toISOString()
+    })
+  );
+  return [...stored, ...presets].sort((a, b) => a.name.localeCompare(b.name));
 }
 function buildDevNotesReportFromForgeTask(task, overrides, defaultTaskListId) {
   if (!isDevNotesForgeTask(task)) return null;
@@ -620,6 +673,7 @@ function buildDevNotesReportFromForgeTask(task, overrides, defaultTaskListId) {
     ...base,
     ...overrides || {}
   };
+  const attachments = normalizeReportAttachments(combined.attachments);
   const creatorName = String(combined.creator_name || combined.created_by || "").trim();
   const creatorEmail = String(combined.creator_email || "").trim() || null;
   const createdBy = String(combined.created_by || "").trim() || `forge:${taskId}:creator`;
@@ -642,6 +696,7 @@ function buildDevNotesReportFromForgeTask(task, overrides, defaultTaskListId) {
     expected_behavior: combined.expected_behavior === null || combined.expected_behavior === void 0 ? null : String(combined.expected_behavior),
     actual_behavior: combined.actual_behavior === null || combined.actual_behavior === void 0 ? null : String(combined.actual_behavior),
     capture_context: combined.capture_context && typeof combined.capture_context === "object" ? combined.capture_context : null,
+    ...attachments ? { attachments } : {},
     response: combined.response === null || combined.response === void 0 ? null : String(combined.response),
     status,
     created_by: createdBy,
@@ -960,15 +1015,26 @@ async function ensureDevNotesProjectDefaults(context, projectId, user) {
   }
   return parsed;
 }
-function buildCapabilities() {
-  return { ai: false, appLink: true };
+function describeAttachmentStorage(handler) {
+  if (typeof handler !== "function") return { provider: null, configured: false };
+  if (!handler.storage) return { provider: "custom", configured: true };
+  return { provider: handler.storage.provider, configured: handler.storage.configured === true };
+}
+function buildCapabilities(options) {
+  const attachmentStorage = describeAttachmentStorage(options?.uploadAttachment);
+  return {
+    ai: false,
+    appLink: true,
+    appLinkManagedBy: "server",
+    attachments: attachmentStorage.configured,
+    attachmentStorage
+  };
 }
 function buildAppLinkStatus(context, discovery) {
   if (!context.pat) {
     return {
       linked: false,
       projectName: context.projectName,
-      tokenLast4: null,
       linkedAt: null,
       projectMatched: false,
       availableProjects: [],
@@ -979,7 +1045,6 @@ function buildAppLinkStatus(context, discovery) {
     return {
       linked: true,
       projectName: context.projectName,
-      tokenLast4: context.pat.slice(-4),
       linkedAt: null,
       projectMatched: false,
       availableProjects: [],
@@ -989,7 +1054,6 @@ function buildAppLinkStatus(context, discovery) {
   return {
     linked: true,
     projectName: context.projectName,
-    tokenLast4: context.pat.slice(-4),
     linkedAt: null,
     projectMatched: discovery.matched,
     availableProjects: discovery.matched ? [] : discovery.projects,
@@ -1009,10 +1073,11 @@ function createDevNotesServerHandler(options) {
   if (!baseUrl) {
     throw new Error("DevNotes server helpers require forge.baseUrl.");
   }
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
+  const rawFetch = options.fetch ?? globalThis.fetch;
+  if (typeof rawFetch !== "function") {
     throw new Error("DevNotes server helpers require a fetch implementation.");
   }
+  const fetchImpl = rawFetch.bind(globalThis);
   const cache = createForgeCache();
   return async function handleDevNotesRequest(request) {
     if (request.method === "OPTIONS") {
@@ -1028,6 +1093,28 @@ function createDevNotesServerHandler(options) {
       return await jsonResponse(request, options.corsHeaders, { error: "Unauthorized" }, 401);
     }
     const method = request.method.toUpperCase();
+    if (slug[0] === "attachments" && method === "POST") {
+      if (typeof options.uploadAttachment !== "function" || !describeAttachmentStorage(options.uploadAttachment).configured) {
+        return await jsonResponse(
+          request,
+          options.corsHeaders,
+          { error: "Attachments are not enabled." },
+          501
+        );
+      }
+      try {
+        const attachment = await options.uploadAttachment({ user, request });
+        return await jsonResponse(request, options.corsHeaders, { attachment });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Attachment upload failed.";
+        return await jsonResponse(
+          request,
+          options.corsHeaders,
+          { error: message },
+          502
+        );
+      }
+    }
     const body = await readJsonBody(request) || {};
     const [resource, resourceId, nested] = slug;
     const rawProjectName = typeof options.forge.projectName === "function" ? options.forge.projectName(request) : options.forge.projectName;
@@ -1040,7 +1127,7 @@ function createDevNotesServerHandler(options) {
       cache
     };
     if (resource === "capabilities" && method === "GET") {
-      return await jsonResponse(request, options.corsHeaders, buildCapabilities());
+      return await jsonResponse(request, options.corsHeaders, buildCapabilities(options));
     }
     if (!forgeContext.pat && resource === "app-link" && method === "GET") {
       return await jsonResponse(
@@ -1398,6 +1485,10 @@ function createDevNotesServerHandler(options) {
         );
       }
       if (isTaskTypeResource(resource) && method === "POST" && !resourceId) {
+        const preset = buildReportTypesFromMetadata(metadataComments).find(
+          (type) => type.id.startsWith(PRESET_TYPE_PREFIX) && sameTypeName(type.name, String(body.name || ""))
+        );
+        if (preset) return await jsonResponse(request, options.corsHeaders, preset);
         const created = await createForgeProjectComment(forgeContext, project.id, "", {
           kind: "report_type",
           name: String(body.name || "").trim(),
@@ -1415,6 +1506,14 @@ function createDevNotesServerHandler(options) {
         });
       }
       if (isTaskTypeResource(resource) && resourceId && method === "DELETE") {
+        if (decodeURIComponent(resourceId).startsWith(PRESET_TYPE_PREFIX)) {
+          return await jsonResponse(
+            request,
+            options.corsHeaders,
+            { error: "Preset types cannot be deleted." },
+            400
+          );
+        }
         await deleteForgeProjectComment(forgeContext, decodeURIComponent(resourceId));
         return await jsonResponse(request, options.corsHeaders, { success: true });
       }
@@ -1560,6 +1659,7 @@ function isDevNotesProxyBackend(value) {
   );
 }
 var json = (body, status = 200) => ({ status, body });
+var withoutCredential = ({ tokenLast4: _dropped, ...status }) => status;
 var getId = (slug, index) => decodeURIComponent(slug[index] || "");
 var isTaskResource2 = (resource) => resource === "tasks" || resource === "reports";
 var isTaskTypeResource2 = (resource) => resource === "task-types" || resource === "report-types";
@@ -1570,8 +1670,8 @@ async function routeDevNotesProxy(backend, req) {
     return json(await backend.getCapabilities(req));
   }
   if (resource === "app-link") {
-    if (method === "GET") return json(await backend.getAppLinkStatus(req));
-    if (method === "POST") return json(await backend.linkApp(req.body, req));
+    if (method === "GET") return json(withoutCredential(await backend.getAppLinkStatus(req)));
+    if (method === "POST") return json(withoutCredential(await backend.linkApp(req.body, req)));
     if (method === "DELETE") {
       await backend.unlinkApp(req);
       return json({ success: true });
@@ -1639,6 +1739,193 @@ async function routeDevNotesProxy(backend, req) {
   return json({ error: "Not found" }, 404);
 }
 
+// src/server/snapShootShare.ts
+var DEFAULT_BASE_URL = "https://snap-shoot-share-api.the-portland-company.workers.dev";
+var MEGABYTE = 1024 * 1024;
+var RAW_UPLOAD_MAX_BYTES = 80 * MEGABYTE;
+var PART_BYTES = 32 * MEGABYTE;
+var MAX_RECORDING_BYTES = 150 * MEGABYTE;
+var MAX_SCREENSHOT_BYTES = 10 * MEGABYTE;
+var VIDEO_TYPES = { "video/webm": "webm", "video/mp4": "mp4" };
+var IMAGE_TYPES = { "image/png": "png" };
+function validateFile(file) {
+  if (!file || typeof file.size !== "number" || typeof file.slice !== "function") {
+    throw new Error("No file provided.");
+  }
+  if (file.size === 0) throw new Error("The recording is empty.");
+  const mime = String(file.type || "").split(";")[0].trim().toLowerCase();
+  if (VIDEO_TYPES[mime]) {
+    if (file.size > MAX_RECORDING_BYTES) throw recordingTooLarge();
+    return { kind: "recording", ext: VIDEO_TYPES[mime], contentType: mime };
+  }
+  if (IMAGE_TYPES[mime]) {
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      throw new Error(`Screenshot is too large (max ${MAX_SCREENSHOT_BYTES / MEGABYTE} MB).`);
+    }
+    return { kind: "screenshot", ext: IMAGE_TYPES[mime], contentType: mime };
+  }
+  throw new Error(
+    "Unsupported file type. Only WebM/MP4 recordings and PNG screenshots can be attached."
+  );
+}
+function recordingTooLarge() {
+  return new Error(
+    `Recording is too large (max ${MAX_RECORDING_BYTES / MEGABYTE} MB). Record a shorter clip.`
+  );
+}
+function uploadError(res, payload, what) {
+  if (res.status === 401) return new Error("Snap Shoot Share rejected the upload token.");
+  if (res.status === 402) return new Error("Snap Shoot Share storage credits are exhausted.");
+  if (res.status === 413) return new Error("Snap Shoot Share says the file is too large.");
+  const detail = payload?.error || payload?.detail;
+  return new Error(
+    `Snap Shoot Share ${what} failed (${res.status}${detail ? `: ${String(detail).slice(0, 120)}` : ""}).`
+  );
+}
+async function readJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+async function uploadFile(args) {
+  const { base, token, file, ext, contentType, fetchImpl } = args;
+  const auth = { Authorization: `Bearer ${token}` };
+  if (file.size <= RAW_UPLOAD_MAX_BYTES) {
+    const res = await fetchImpl(`${base}/upload?ext=${ext}`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": contentType },
+      body: file
+    });
+    const payload = await readJson(res);
+    if (!res.ok || !payload?.key) throw uploadError(res, payload, "upload");
+    return payload;
+  }
+  const createRes = await fetchImpl(`${base}/upload/multipart/create?ext=${ext}`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": contentType, "X-Total-Bytes": String(file.size) }
+  });
+  const created = await readJson(createRes);
+  if (!createRes.ok || !created?.key || !created.uploadId) {
+    throw uploadError(createRes, created, "upload start");
+  }
+  const { key, uploadId } = created;
+  const target = `key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}`;
+  try {
+    const parts = [];
+    for (let offset = 0, n = 1; offset < file.size; offset += PART_BYTES, n++) {
+      const res = await fetchImpl(`${base}/upload/multipart/part?${target}&partNumber=${n}`, {
+        method: "PUT",
+        headers: auth,
+        body: file.slice(offset, Math.min(offset + PART_BYTES, file.size))
+      });
+      const part = await readJson(res);
+      if (!res.ok || !part?.etag) throw uploadError(res, part, "upload part");
+      parts.push({ partNumber: part.partNumber || n, etag: part.etag });
+    }
+    const doneRes = await fetchImpl(`${base}/upload/multipart/complete`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ key, uploadId, parts })
+    });
+    const done = await readJson(doneRes);
+    if (!doneRes.ok || !done?.key) throw uploadError(doneRes, done, "upload finish");
+    return done;
+  } catch (error) {
+    try {
+      await fetchImpl(`${base}/upload/multipart?${target}`, { method: "DELETE", headers: auth });
+    } catch {
+    }
+    throw error;
+  }
+}
+function createSnapShootShareUploadHandler(options, deps = {}) {
+  const token = String(options.token || "").trim();
+  const base = String(options.baseUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BASE_URL;
+  const fetchImpl = deps.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const upload = async ({ request }) => {
+    if (!token) {
+      throw new Error("Recording uploads are not configured (SSS_UPLOAD_TOKEN missing).");
+    }
+    if (Number(request.headers?.get("content-length")) > MAX_RECORDING_BYTES + MEGABYTE) {
+      throw recordingTooLarge();
+    }
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      throw new Error("Invalid upload.");
+    }
+    const file = form.get("file");
+    const { kind, ext, contentType } = validateFile(file);
+    const blob = file;
+    const result = await uploadFile({ base, token, file: blob, ext, contentType, fetchImpl });
+    const key = result.key && !result.key.includes("..") ? result.key : void 0;
+    const common = {
+      name: blob.name && String(blob.name).slice(0, 120) || `proof.${ext}`,
+      type: kind,
+      mime_type: contentType,
+      size_bytes: blob.size,
+      storage_provider: "sss"
+    };
+    if (kind === "recording" && key) {
+      return { ...common, url: `${base}/watch/${key}`, embedUrl: `${base}/e/${key}`, key };
+    }
+    if (!result.url) throw new Error("Snap Shoot Share returned no URL.");
+    return { ...common, url: result.url, key };
+  };
+  upload.storage = { provider: "snap-shoot-share", configured: Boolean(token) };
+  return upload;
+}
+
+// src/server/proofUpload.ts
+function createForgeProofUploadHandler(options) {
+  const rawFetch = options.fetch ?? globalThis.fetch;
+  if (typeof rawFetch !== "function") {
+    throw new Error("createForgeProofUploadHandler requires a fetch implementation.");
+  }
+  const fetchImpl = rawFetch.bind(globalThis);
+  const base = options.forgeBaseUrl.replace(/\/$/, "");
+  const path = options.path || "/api/proof/upload";
+  const upload = async ({ request }) => {
+    const incoming = await request.formData();
+    const file = incoming.get("file");
+    if (!(file instanceof Blob)) {
+      throw new Error("No file provided.");
+    }
+    const filename = file.name || (typeof incoming.get("filename") === "string" ? incoming.get("filename") : "proof");
+    const forwarded = new FormData();
+    forwarded.append("file", file, filename);
+    const taskId = incoming.get("taskId");
+    if (typeof taskId === "string" && taskId) forwarded.append("taskId", taskId);
+    const res = await fetchImpl(`${base}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${options.orgApiKey}` },
+      body: forwarded
+    });
+    const text = await res.text();
+    let payload = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+    if (!res.ok) {
+      throw new Error(
+        payload?.error?.message || payload?.error || `Proof upload failed (${res.status}).`
+      );
+    }
+    const attachment = payload && typeof payload === "object" && payload.attachment ? payload.attachment : payload;
+    if (!attachment || typeof attachment.url !== "string") {
+      throw new Error("Proof upload returned no attachment.");
+    }
+    return attachment;
+  };
+  upload.storage = { provider: "focus-forge", configured: Boolean(options.orgApiKey) };
+  return upload;
+}
+
 // src/server/express.ts
 function createLegacyExpressProxy(backend) {
   return async function devNotesProxy(req, res) {
@@ -1664,10 +1951,13 @@ function createExpressDevNotesHandler(options) {
   const handler = createDevNotesServerHandler(options);
   return async function devNotesHandler(req, res, next) {
     try {
+      const hasBody = req.method !== "GET" && req.method !== "HEAD";
+      const isMultipart = hasBody && /^multipart\/form-data/i.test(String(req.headers?.["content-type"] || ""));
       const request = new Request(`http://localhost${req.originalUrl || req.url}`, {
         method: req.method,
         headers: req.headers,
-        body: req.method === "GET" || req.method === "HEAD" ? void 0 : JSON.stringify(req.body || {})
+        body: !hasBody ? void 0 : isMultipart ? req : JSON.stringify(req.body || {}),
+        ...isMultipart ? { duplex: "half" } : {}
       });
       const response = await handler(request);
       res.status(response.status);
@@ -1692,5 +1982,7 @@ function createExpressDevNotesProxy(backendOrOptions) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   createExpressDevNotesHandler,
-  createExpressDevNotesProxy
+  createExpressDevNotesProxy,
+  createForgeProofUploadHandler,
+  createSnapShootShareUploadHandler
 });

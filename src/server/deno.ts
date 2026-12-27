@@ -6,6 +6,11 @@ export function createDenoDevNotesHandler(options: DevNotesServerOptions) {
 }
 
 export {
+  createSnapShootShareUploadHandler,
+  type SnapShootShareUploadOptions,
+  type SnapShootShareAttachment,
+} from './snapShootShare';
+export {
   createForgeProofUploadHandler,
   type ForgeProofUploadOptions,
 } from './proofUpload';

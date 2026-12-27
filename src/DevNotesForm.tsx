@@ -239,6 +239,7 @@ export default function DevNotesForm({
     createUserStory,
     adapter,
     capabilities,
+    app,
   } = useDevNotes();
 
   const isAdmin = role === 'admin' || role === 'contributor';
@@ -345,7 +346,9 @@ export default function DevNotesForm({
   const [aiDescription, setAiDescription] = useState<string | null>(
     existingReport?.ai_description || null
   );
-  const [reportPageUrl, setReportPageUrl] = useState(existingReport?.page_url || pageUrl);
+  const [reportPageUrl, setReportPageUrl] = useState(() =>
+    normalizePageUrl(existingReport?.page_url || pageUrl)
+  );
   const defaultTaskListId = useMemo(() => {
     const defaultList = taskLists.find((list) => list.is_default);
     return defaultList?.id || taskLists[0]?.id || '';
@@ -410,7 +413,7 @@ export default function DevNotesForm({
     setCaptureError(null);
     try {
       const stored = await adapter.uploadAttachment(blob, filename, {
-        pageUrl: reportPageUrl,
+        pageUrl: normalizePageUrl(reportPageUrl),
         taskId: existingReport?.id,
       });
       setAttachments((prev) => [...prev, stored]);
@@ -463,8 +466,8 @@ export default function DevNotesForm({
     setAttachments((prev) => prev.filter((a) => a.url !== url));
   };
   const capturedContext = useMemo(
-    () => existingReport?.capture_context || buildCaptureContext(reportPageUrl),
-    [existingReport?.capture_context, reportPageUrl]
+    () => existingReport?.capture_context || buildCaptureContext(reportPageUrl, app),
+    [existingReport?.capture_context, reportPageUrl, app]
   );
 
   const isSuperscriptLabels = true;
@@ -1084,7 +1087,7 @@ export default function DevNotesForm({
     ) : null;
 
   return (
-    <div className="relative mx-auto w-full min-w-[320px] max-w-[1040px] rounded-3xl border border-slate-200 bg-gradient-to-b from-white via-slate-50/90 to-slate-100 p-4 shadow-[0_24px_90px_rgba(15,23,42,0.14)] md:p-6">
+    <div data-devnotes-ui className="relative mx-auto w-full min-w-[320px] max-w-[1040px] rounded-3xl border border-slate-200 bg-gradient-to-b from-white via-slate-50/90 to-slate-100 p-4 shadow-[0_24px_90px_rgba(15,23,42,0.14)] md:p-6">
       <div className="mb-5 flex items-start justify-between gap-4">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -1323,7 +1326,7 @@ export default function DevNotesForm({
             initialDescription={aiSeedDescription}
             context={{
               title,
-              page_url: reportPageUrl,
+              page_url: normalizePageUrl(reportPageUrl),
               route_label:
                 capturedContext?.route_label || deriveRouteLabelFromUrl(reportPageUrl),
               severity,

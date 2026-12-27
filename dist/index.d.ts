@@ -1,10 +1,10 @@
 import * as react_jsx_runtime from 'react/jsx-runtime';
 import * as react from 'react';
 import { ReactNode, CSSProperties } from 'react';
-import { U as UserStoryDraft, a as UserStoryCreateResult, b as UserStoryStepDot, B as BugReport, c as BugReportType, T as TaskList, d as BugReportCreator, D as DevNotesUser, e as DevNotesClientAdapter, N as NotifyEvent, A as AiProvider, f as DevNotesRole, g as DevNotesConfig, h as Task, i as TaskCaptureContext } from './types-CfvwsPKU.js';
-export { j as AiAssistResult, k as AiConversationMessage, l as AiProviderOption, m as BugCaptureContext, n as BugReportCreateData, o as BugReportMessage, p as TaskCreateData, q as TaskCreator, r as TaskMessage, s as TaskType, t as USER_STORY_TYPE_NAME, u as UserStoryStepInput, v as UserStoryWithSteps } from './types-CfvwsPKU.js';
-import { D as DevNotesCapabilities, a as DevNotesAppLinkStatus, F as ForgeStatus, b as ForgeError, c as DevNotesClientOptions } from './types-2MAsdo6u.js';
-export { d as DevNotesLinkAppInput } from './types-2MAsdo6u.js';
+import { D as DevNotesClientAdapter } from './types-xmyDP0u-.js';
+export { B as BugReportCreateData, T as TaskCreateData, U as UploadAttachmentMeta } from './types-xmyDP0u-.js';
+import { U as UserStoryDraft, a as UserStoryCreateResult, b as UserStoryStepDot, B as BugReport, c as BugReportType, T as TaskList, d as BugReportCreator, D as DevNotesUser, e as DevNotesCapabilities, f as DevNotesAppLinkStatus, N as NotifyEvent, A as AiProvider, g as DevNotesRole, F as ForgeStatus, h as ForgeError, i as DevNotesAppIdentity, j as DevNotesConfig, k as DevNotesClientOptions, l as Task, m as TaskCaptureContext } from './types--gG7lFCC.js';
+export { n as AiAssistResult, o as AiConversationMessage, p as AiProviderOption, q as BugCaptureContext, r as BugReportMessage, s as DevNotesAttachment, t as DevNotesAttachmentStorage, u as DevNotesLinkAppInput, v as TaskCreator, w as TaskMessage, x as TaskType, y as USER_STORY_TYPE_NAME, z as UserStoryStepInput, C as UserStoryWithSteps } from './types--gG7lFCC.js';
 
 type StoryStepAction = 'click' | 'input' | 'select' | 'navigate' | 'note';
 type RecordedStep = {
@@ -87,6 +87,10 @@ type DevNotesContextValue = {
     forgeStatus: ForgeStatus | null;
     /** Convenience accessor: the structured Forge error when disconnected, else null. */
     forgeError: ForgeError | null;
+    /** The host app's identity from `config.app`, cleaned (null when not set). */
+    app: DevNotesAppIdentity | null;
+    /** Prefix for every localStorage key DevNotes writes. */
+    storagePrefix: string;
     dotContainer: HTMLDivElement | null;
     compensate: (viewportX: number, viewportY: number) => {
         x: number;
@@ -177,11 +181,17 @@ declare function computeMenuRowBoxes(rowCount: number, panelWidth?: number): Men
 declare function boxesOverlap(a: MenuRowBox, b: MenuRowBox): boolean;
 
 type DevNotesButtonProps = {
-    /** Position of the floating button */
+    /**
+     * @deprecated Ignored. The launcher always starts in the lower left, and the
+     * person using it can drag it elsewhere. Kept so existing code still compiles.
+     */
     position?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
-    /** Called when user clicks "Settings" in the menu */
+    /**
+     * Opens settings the host app keeps for DevNotes. When set, the panel's
+     * Settings tab gains a "More settings" button that calls it.
+     */
     onSettings?: () => void;
-    /** Custom icon component for the menu trigger */
+    /** Custom icon component for the launcher */
     icon?: React.ComponentType<{
         size?: number;
         color?: string;
@@ -190,9 +200,14 @@ type DevNotesButtonProps = {
     openReportId?: string | null;
     /** Called when the opened report modal is closed */
     onOpenReportClose?: () => void;
-    /** Called when user wants to navigate to a report's page (used by built-in task list) */
+    /** Called when user wants to navigate to a report's page (used by the Tasks tab) */
     onNavigateToPage?: (pageUrl: string, reportId: string) => void;
 };
+/**
+ * DevNotes itself: the floating launcher, the panel it opens, and the marker
+ * overlay. Mount it exactly once, at the application root. Everything it draws
+ * lives in the `[data-devnotes-layer]` element, outside the host app's markup.
+ */
 declare function DevNotesButton({ position, onSettings, icon, openReportId, onOpenReportClose, onNavigateToPage, }: DevNotesButtonProps): react_jsx_runtime.JSX.Element | null;
 
 type DevNotesOverlayProps = {
@@ -228,6 +243,12 @@ type DevNotesMenuProps = {
     /** Open the dropdown on first paint (tests / storybook). */
     defaultOpen?: boolean;
 };
+/**
+ * @deprecated Mount `DevNotesButton` once at the application root instead. The
+ * charter (CHARTER.md, "Boundaries") does not allow DevNotes to be placed in a
+ * host app's header, sidebar, admin area or page content. Still exported, and
+ * still styled, so existing installs keep working while they migrate.
+ */
 declare function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position, dropdownDirection, dropdownAlign, onNavigateToPage, defaultOpen }: DevNotesMenuProps): react_jsx_runtime.JSX.Element | null;
 
 type DevNotesFormProps = {
@@ -265,7 +286,7 @@ declare function DevNotesStepDot({ dot, onOpenStory }: DevNotesStepDotProps): re
  *
  * Tagged data-devnotes-recorder so the recorder ignores clicks on its own UI.
  */
-declare function DevNotesStoryRecorder(): react_jsx_runtime.JSX.Element | null;
+declare function DevNotesStoryRecorder(): react.ReactPortal | null;
 
 type DevNotesDiscussionProps = {
     report: BugReport;
@@ -280,6 +301,11 @@ type DevNotesTaskListProps = {
     /** Title shown at the top */
     title?: string;
 };
+/**
+ * @deprecated Do not place this in a host page. The charter (CHARTER.md,
+ * "Boundaries") requires the task list to be opened from the launcher panel:
+ * mount `DevNotesButton` once at the application root and use its Tasks tab.
+ */
 declare function DevNotesTaskList({ onNavigateToPage, onClose, title, }: DevNotesTaskListProps): react_jsx_runtime.JSX.Element;
 
 type DevNotesTaskListModalProps = {
@@ -292,6 +318,12 @@ type DevNotesTaskListModalProps = {
     /** Title shown at the top */
     title?: string;
 };
+/**
+ * Fully self-contained "All Tasks" modal. Every style is inline so the modal
+ * renders correctly even when the host application never imports the package's
+ * compiled stylesheet (`dist/styles.css`). Icons come from `react-icons`, which
+ * ships as bundled SVG components (not an external stylesheet).
+ */
 declare function DevNotesTaskListModal({ open, onClose, onNavigateToPage, title, }: DevNotesTaskListModalProps): react_jsx_runtime.JSX.Element | null;
 
 /**
@@ -357,7 +389,8 @@ type BugPositionPayload = BugAnchorMetadata & {
 };
 /**
  * Normalize a page URL for bug report storage.
- * Strips hash fragments and trailing slashes. Preserves all query params.
+ * Strips hash fragments and trailing slashes. Keeps query params, but replaces
+ * the values of those that look like secrets.
  */
 declare const normalizePageUrl: (value: string) => string;
 declare const calculateBugPositionFromPoint: ({ clientX, clientY, elementsToIgnore, }: {
@@ -379,7 +412,7 @@ declare const resolveBugReportCoordinates: (report: Task) => {
 
 declare function deriveRouteLabelFromUrl(rawUrl: string): string;
 declare function detectBrowserName(userAgent: string): string;
-declare function buildCaptureContext(pageUrl: string): TaskCaptureContext | null;
+declare function buildCaptureContext(pageUrl: string, app?: DevNotesAppIdentity | null): TaskCaptureContext | null;
 
 type AiFixPayload = {
     source: string;
@@ -467,9 +500,43 @@ declare function getInitialTaskStatus(existingStatus?: Task['status'] | null): T
 declare function shouldRequireExplicitStatusSelection(hasExistingReport: boolean): boolean;
 declare function getInitialNarrativeTab(): NarrativeTab;
 
+/**
+ * Proof capture — screenshots and screen recordings for DevNotes notes.
+ *
+ * Uses the browser's Screen Capture API (getDisplayMedia). A screenshot grabs a
+ * single frame through a <video>+<canvas> pipeline (fully typed, no ImageCapture
+ * dependency); a recording streams into a MediaRecorder and resolves to a webm
+ * (or mp4) Blob. Everything is browser-only and degrades: callers check
+ * isProofCaptureSupported() first and the capture UI hides when unsupported.
+ */
+type ProofCaptureKind = 'screenshot' | 'recording';
+interface ProofCaptureResult {
+    blob: Blob;
+    filename: string;
+    kind: ProofCaptureKind;
+}
+declare function isProofCaptureSupported(): boolean;
+declare function isRecordingSupported(): boolean;
+/** Capture a single-frame screenshot of a screen/window/tab the user picks. */
+declare function captureScreenshot(): Promise<ProofCaptureResult>;
+interface ProofRecorder {
+    readonly stream: MediaStream;
+    /** Stop and resolve to the recorded file. */
+    stop(): Promise<ProofCaptureResult>;
+    /** Abort without producing a file. */
+    cancel(): void;
+}
+/**
+ * Start a screen recording. The user picks a screen/window/tab; recording ends
+ * either via stop() or when the user ends the share from the browser chrome.
+ */
+declare function startRecording(opts?: {
+    audio?: boolean;
+}): Promise<ProofRecorder>;
+
 declare const useBugReportPosition: (report: Task | null) => {
     x: number;
     y: number;
 } | null;
 
-export { type AiFixPayload, AiProvider, BugReport, BugReportCreator, BugReportType, type BuildAiFixPayloadParams, DevNotesAppLinkStatus, DevNotesButton, DevNotesCapabilities, DevNotesClientOptions, DevNotesConfig, DevNotesContext, DevNotesDiscussion, DevNotesDot, DevNotesForgeBanner, DevNotesForm, DevNotesMenu, DevNotesOverlay, DevNotesProvider, DevNotesRequestError, DevNotesRole, DevNotesStepDot, DevNotesStoryRecorder, DevNotesStoryStepsBuilder, DevNotesTaskList, DevNotesTaskListModal, DevNotesUser, ForgeError, ForgeStatus, type MenuScheme, type NarrativeTab, NotifyEvent, type RecordedStep, type StoryBuilderStep, type StoryStepAction, Task, TaskCaptureContext, TaskList, UserStoryCreateResult, UserStoryDraft, UserStoryStepDot, boxesOverlap, buildAiFixPayload, buildCaptureContext, buildForgeDebugPrompt, calculateBugPositionFromPoint, computeMenuRowBoxes, createDevNotesClient, deriveRouteLabelFromUrl, detectBrowserName, formatAiFixPayloadForCopy, getInitialNarrativeTab, getInitialTaskStatus, menuKnobStyle, menuPalette, menuPanelStyle, menuPanelStyleFor, menuRowStyle, menuRowStyleFor, normalizePageUrl, readDocumentMenuScheme, resolveBugReportCoordinates, resolveMenuScheme, shouldRequireExplicitStatusSelection, useBugReportPosition, useDevNotes };
+export { type AiFixPayload, AiProvider, BugReport, BugReportCreator, BugReportType, type BuildAiFixPayloadParams, DevNotesAppIdentity, DevNotesAppLinkStatus, DevNotesButton, DevNotesCapabilities, DevNotesClientOptions, DevNotesConfig, DevNotesContext, DevNotesDiscussion, DevNotesDot, DevNotesForgeBanner, DevNotesForm, DevNotesMenu, DevNotesOverlay, DevNotesProvider, DevNotesRequestError, DevNotesRole, DevNotesStepDot, DevNotesStoryRecorder, DevNotesStoryStepsBuilder, DevNotesTaskList, DevNotesTaskListModal, DevNotesUser, ForgeError, ForgeStatus, type MenuScheme, type NarrativeTab, NotifyEvent, type ProofCaptureKind, type ProofCaptureResult, type ProofRecorder, type RecordedStep, type StoryBuilderStep, type StoryStepAction, Task, TaskCaptureContext, TaskList, UserStoryCreateResult, UserStoryDraft, UserStoryStepDot, boxesOverlap, buildAiFixPayload, buildCaptureContext, buildForgeDebugPrompt, calculateBugPositionFromPoint, captureScreenshot, computeMenuRowBoxes, createDevNotesClient, deriveRouteLabelFromUrl, detectBrowserName, formatAiFixPayloadForCopy, getInitialNarrativeTab, getInitialTaskStatus, isProofCaptureSupported, isRecordingSupported, menuKnobStyle, menuPalette, menuPanelStyle, menuPanelStyleFor, menuRowStyle, menuRowStyleFor, normalizePageUrl, readDocumentMenuScheme, resolveBugReportCoordinates, resolveMenuScheme, shouldRequireExplicitStatusSelection, startRecording, useBugReportPosition, useDevNotes };

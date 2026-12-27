@@ -532,7 +532,7 @@ export default function DevNotesDiscussion({ report }: DevNotesDiscussionProps) 
 
   if (!report?.id) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 shadow-sm">
+      <div data-devnotes-ui className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 shadow-sm">
         <div className="flex items-start gap-3 rounded-xl border border-dashed border-slate-200 bg-white/80 p-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-900 text-white">
             <FiMessageSquare size={16} />
@@ -604,7 +604,7 @@ export default function DevNotesDiscussion({ report }: DevNotesDiscussionProps) 
   };
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div data-devnotes-ui className="flex h-full flex-col gap-4">
       <div className="flex-1 min-h-0 max-h-[360px] overflow-y-auto pr-1">
         {loadingMessages ? (
           <div className="flex justify-center py-12">

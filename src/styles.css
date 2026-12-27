@@ -1,9 +1,60 @@
+/* scripts/scope-css.mjs rewrites the compiled file so that every selector here,
+   Tailwind's included, only matches elements inside [data-devnotes-ui]. Write
+   plain selectors; never rely on one reaching the host page. */
+@tailwind base;
+
+/* Start every DevNotes tree from the package's own text styles. Listing each
+   inherited property is what stops the host page's from flowing in. */
+[data-devnotes-ui]:not([data-devnotes-ui] *) {
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 16px;
+  font-style: normal;
+  font-weight: 400;
+  font-stretch: normal;
+  font-variant: normal;
+  font-feature-settings: normal;
+  font-variation-settings: normal;
+  line-height: 1.5;
+  letter-spacing: normal;
+  word-spacing: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: manual;
+  white-space: normal;
+  text-align: left;
+  text-indent: 0;
+  text-shadow: none;
+  text-transform: none;
+  -webkit-text-fill-color: currentColor;
+  -webkit-text-size-adjust: 100%;
+  direction: ltr;
+  color: #1f2937;
+  color-scheme: light;
+  accent-color: auto;
+  caret-color: auto;
+  cursor: auto;
+}
+
+/* Host rules such as `h2 { font-family: … }` set these on the element itself, so
+   resetting the root is not enough. */
+h1, h2, h3, h4, p, ul, ol, li, label, table, th, td, div, span {
+  font-family: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+}
+
 @tailwind utilities;
 
-/* slideIn keyframes used by DevNotesButton arbitrary animate value */
-@keyframes slideIn {
-  from { transform: translateX(100%); opacity: 0; }
-  to { transform: translateX(0); opacity: 1; }
+[data-devnotes-launcher] :focus-visible,
+[data-devnotes-panel] :focus-visible {
+  outline: 3px solid #3b82f6 !important;
+  outline-offset: 2px !important;
+}
+
+[data-devnotes-panel] [role='tab']:focus-visible,
+[data-devnotes-panel] [role='tabpanel']:focus-visible {
+  outline-offset: -3px !important;
 }
 
 /* Host app forces `input:not(...) { border-width:1px !important }` (specificity
