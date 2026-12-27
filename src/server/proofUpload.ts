@@ -35,7 +35,7 @@ export function createForgeProofUploadHandler(
   const base = options.forgeBaseUrl.replace(/\/$/, '');
   const path = options.path || '/api/proof/upload';
 
-  return async ({ request }) => {
+  const upload: DevNotesUploadHandler = async ({ request }) => {
     const incoming = await request.formData();
     const file = incoming.get('file');
     if (!(file instanceof Blob)) {
@@ -82,4 +82,6 @@ export function createForgeProofUploadHandler(
     }
     return attachment as DevNotesAttachment;
   };
+  upload.storage = { provider: 'focus-forge', configured: Boolean(options.orgApiKey) };
+  return upload;
 }

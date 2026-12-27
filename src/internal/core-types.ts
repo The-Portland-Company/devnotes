@@ -12,10 +12,27 @@ export type TaskType = {
   created_at: string;
 };
 
+/**
+ * Which application DevNotes is installed in. Shown in the About tab and saved
+ * with every report, so a developer knows where the report came from.
+ */
+export type DevNotesAppIdentity = {
+  name: string;
+  description?: string;
+  /** Website address. Only http(s) addresses are kept. */
+  url?: string;
+  /** Source repository. Only http(s) addresses are kept. */
+  repositoryUrl?: string;
+  /** App store listing. Only http(s) addresses are kept. */
+  appStoreUrl?: string;
+};
+
 export type TaskCaptureContext = {
   captured_at: string;
   route_label: string;
   path: string;
+  /** Full page address, with secret-looking values removed. Absent before 0.8.0. */
+  url?: string;
   browser: {
     name: string;
     user_agent: string;
@@ -27,7 +44,14 @@ export type TaskCaptureContext = {
     height: number;
     pixel_ratio: number;
   };
+  /** Size of the whole screen, in CSS pixels. Absent before 0.8.0. */
+  screen?: {
+    width: number;
+    height: number;
+  };
   timezone: string | null;
+  /** The host app's identity, when `config.app` is set. */
+  app?: DevNotesAppIdentity;
 };
 
 /**
@@ -152,6 +176,8 @@ export type AiProvider = {
 export type DevNotesRole = 'admin' | 'contributor' | 'reporter' | 'none';
 
 export type DevNotesConfig = {
+  /** The application DevNotes is installed in (name, website, repository). */
+  app?: DevNotesAppIdentity;
   /** Storage key prefix for localStorage (default: 'devnotes') */
   storagePrefix?: string;
   /** Optional callback for notifications (email, slack, etc.) */

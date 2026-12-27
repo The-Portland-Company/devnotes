@@ -1,20 +1,24 @@
-import { createExpressDevNotesHandler } from '@the-portland-company/devnotes/express';
+import {
+  createExpressDevNotesHandler,
+  createSnapShootShareUploadHandler,
+} from '@the-portland-company/devnotes/express';
 
+// Mount it with: app.use('/api/devnotes', express.json(), devNotesProxy)
 export const devNotesProxy = createExpressDevNotesHandler({
   forge: {
     baseUrl: process.env.FOCUS_FORGE_BASE_URL || 'https://focusforge.theportlandcompany.com',
     pat: process.env.FOCUS_FORGE_PAT || '',
     projectName: process.env.FOCUS_FORGE_PROJECT_NAME || null,
   },
+  // Stores screenshots and recordings. Without a token they are turned off.
+  uploadAttachment: createSnapShootShareUploadHandler({
+    token: process.env.SSS_UPLOAD_TOKEN,
+    baseUrl: process.env.SSS_BASE_URL,
+  }),
   async getCurrentUser(request) {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) return null;
-
-    // Replace this with your app's real auth lookup.
-    return {
-      id: 'current-user-id',
-      email: 'user@example.com',
-      fullName: 'Current User',
-    };
+    // TODO: check the session or bearer token on `request`, and return
+    // { id, email, fullName } only for people who may report. Returning null
+    // answers 401, so this endpoint is closed until you finish it.
+    return null;
   },
 });

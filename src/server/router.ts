@@ -85,6 +85,9 @@ export function isDevNotesProxyBackend(value: unknown): value is DevNotesProxyBa
 
 const json = (body: unknown, status = 200): DevNotesProxyResponse => ({ status, body });
 
+/** A host backend may still return the old field; the browser must not see it. */
+const withoutCredential = ({ tokenLast4: _dropped, ...status }: DevNotesAppLinkStatus) => status;
+
 const getId = (slug: string[], index: number) => decodeURIComponent(slug[index] || '');
 const isTaskResource = (resource: string | undefined) => resource === 'tasks' || resource === 'reports';
 const isTaskTypeResource = (resource: string | undefined) =>
@@ -102,8 +105,8 @@ export async function routeDevNotesProxy(
   }
 
   if (resource === 'app-link') {
-    if (method === 'GET') return json(await backend.getAppLinkStatus(req));
-    if (method === 'POST') return json(await backend.linkApp(req.body, req));
+    if (method === 'GET') return json(withoutCredential(await backend.getAppLinkStatus(req)));
+    if (method === 'POST') return json(withoutCredential(await backend.linkApp(req.body, req)));
     if (method === 'DELETE') {
       await backend.unlinkApp(req);
       return json({ success: true });

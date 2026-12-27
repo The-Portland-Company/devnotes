@@ -15,6 +15,7 @@ import type {
   BugReportCreator,
   TaskList,
   DevNotesUser,
+  DevNotesAppIdentity,
   DevNotesConfig,
   DevNotesRole,
   NotifyEvent,
@@ -34,6 +35,7 @@ import {
   type RecorderHandle,
 } from './internal/storyRecorder';
 import { USER_STORY_TYPE_NAME } from './internal/core-types';
+import { normalizeAppIdentity } from './internal/appIdentity';
 
 type DevNotesContextValue = {
   isEnabled: boolean;
@@ -104,6 +106,10 @@ type DevNotesContextValue = {
   forgeStatus: ForgeStatus | null;
   /** Convenience accessor: the structured Forge error when disconnected, else null. */
   forgeError: ForgeError | null;
+  /** The host app's identity from `config.app`, cleaned (null when not set). */
+  app: DevNotesAppIdentity | null;
+  /** Prefix for every localStorage key DevNotes writes. */
+  storagePrefix: string;
   dotContainer: HTMLDivElement | null;
   compensate: (viewportX: number, viewportY: number) => { x: number; y: number };
   bugReports: BugReport[];
@@ -140,6 +146,10 @@ export function DevNotesProvider({ adapter, user, config, children }: DevNotesPr
   const aiProvider = config?.disableAi ? undefined : config?.aiProvider;
   const requireAi = Boolean(config?.requireAi && aiProvider);
   const role: DevNotesRole = config?.role ?? 'admin';
+  // Hosts usually pass `config` as a fresh object each render, so key the
+  // identity on its content to keep the context value stable.
+  const appKey = JSON.stringify(normalizeAppIdentity(config?.app));
+  const app = useMemo(() => JSON.parse(appKey) as DevNotesAppIdentity | null, [appKey]);
   const onCreateUserStory = config?.onCreateUserStory;
   const fetchUserStories = config?.fetchUserStories;
   const canRecordUserStory = Boolean(onCreateUserStory);
@@ -962,6 +972,8 @@ export function DevNotesProvider({ adapter, user, config, children }: DevNotesPr
       error,
       forgeStatus,
       forgeError: forgeStatus?.connected === false ? forgeStatus.error : null,
+      app,
+      storagePrefix,
       dotContainer,
       compensate,
       showBugsAlways: showTasksAlways,
@@ -1022,6 +1034,8 @@ export function DevNotesProvider({ adapter, user, config, children }: DevNotesPr
       loading,
       error,
       forgeStatus,
+      app,
+      storagePrefix,
       dotContainer,
       compensate,
     ]
@@ -1097,6 +1111,8 @@ const defaultContextValue: DevNotesContextValue = {
   error: null,
   forgeStatus: null,
   forgeError: null,
+  app: null,
+  storagePrefix: 'devnotes',
   dotContainer: null,
   compensate: (vx: number, vy: number) => ({ x: vx, y: vy }),
 };

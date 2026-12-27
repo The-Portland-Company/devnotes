@@ -64,7 +64,9 @@ test('shared handler routes capabilities through the Next helper', async () => {
   assert.deepEqual(await response.json(), {
     ai: false,
     appLink: true,
+    appLinkManagedBy: 'server',
     attachments: false,
+    attachmentStorage: { provider: null, configured: false },
   });
 });
 
@@ -177,6 +179,27 @@ test('Next helper accepts canonical /task-types routes', async () => {
       created_by: 'user-1',
       created_at: '2026-01-01T00:00:00.000Z',
     },
+    {
+      id: 'preset:feature-request',
+      name: 'Feature Request',
+      is_default: true,
+      created_by: null,
+      created_at: '1970-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'preset:general-feedback',
+      name: 'General Feedback',
+      is_default: true,
+      created_by: null,
+      created_at: '1970-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'preset:revision-request',
+      name: 'Revision Request',
+      is_default: true,
+      created_by: null,
+      created_at: '1970-01-01T00:00:00.000Z',
+    },
   ]);
 });
 
@@ -219,7 +242,6 @@ test('Deno handler returns discovered projects when projectName is unset', async
   assert.deepEqual(await response.json(), {
     linked: true,
     projectName: null,
-    tokenLast4: 'cret',
     linkedAt: null,
     projectMatched: false,
     availableProjects: [
@@ -313,7 +335,6 @@ test('app-link reports a configured project match from bootstrap discovery', asy
   assert.deepEqual(await response.json(), {
     linked: true,
     projectName: 'Politogy',
-    tokenLast4: 'cret',
     linkedAt: null,
     projectMatched: true,
     availableProjects: [],
@@ -930,6 +951,6 @@ test('a write drops the cached project data so the next read is fresh', async ()
   assert.equal(commentsReads, 2);
   assert.deepEqual(
     (await after.json()).map((type) => type.name).sort(),
-    ['Bug', 'Regression']
+    ['Bug', 'Feature Request', 'General Feedback', 'Regression', 'Revision Request']
   );
 });

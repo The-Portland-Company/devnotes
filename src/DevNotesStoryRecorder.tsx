@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FiVideo,
   FiSquare,
@@ -32,13 +33,14 @@ export default function DevNotesStoryRecorder() {
     deleteRecordedStep,
     moveRecordedStep,
     saveUserStory,
+    dotContainer,
   } = useDevNotes();
 
   const [title, setTitle] = useState('');
   const [testUrl, setTestUrl] = useState('');
   const [description, setDescription] = useState('');
 
-  if (!canRecordUserStory) return null;
+  if (!canRecordUserStory || !dotContainer) return null;
 
   const reviewing = !isRecordingStory && recordedSteps.length > 0;
 
@@ -62,8 +64,8 @@ export default function DevNotesStoryRecorder() {
     setDescription('');
   };
 
-  return (
-    <div data-devnotes-recorder>
+  return createPortal(
+    <div data-devnotes-ui data-devnotes-recorder>
       {/* Recording HUD */}
       {isRecordingStory && (
         <div
@@ -112,6 +114,7 @@ export default function DevNotesStoryRecorder() {
               inset: 0,
               background: 'rgba(0,0,0,0.4)',
               zIndex: 2147483646,
+              pointerEvents: 'auto',
             }}
             onClick={handleCancel}
           />
@@ -272,6 +275,7 @@ export default function DevNotesStoryRecorder() {
           </div>
         </>
       )}
-    </div>
+    </div>,
+    dotContainer
   );
 }

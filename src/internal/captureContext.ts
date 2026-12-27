@@ -1,5 +1,7 @@
-import type { TaskCaptureContext } from '../types';
+import type { DevNotesAppIdentity, TaskCaptureContext } from '../types';
+import { normalizeAppIdentity } from './appIdentity';
 import { normalizePageUrl } from './bugAnchors';
+import { containsUrlSecret } from './urlSecrets';
 
 export function deriveRouteLabelFromUrl(rawUrl: string): string {
   const fallback = 'Current Page';
@@ -32,7 +34,24 @@ export function detectBrowserName(userAgent: string): string {
   return 'Unknown';
 }
 
-export function buildCaptureContext(pageUrl: string): TaskCaptureContext | null {
+/** Origin, path, query and hash of the page, without anything that looks secret. */
+function buildFullPageUrl(normalizedUrl: string): string | null {
+  try {
+    const url = new URL(normalizedUrl, window.location.origin);
+    // The reported page may not be the open one, whose hash would then be wrong.
+    const { pathname, hash } = window.location;
+    const samePage = normalizePageUrl(pathname) === normalizePageUrl(url.pathname);
+    if (samePage && !containsUrlSecret(hash)) url.hash = hash;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function buildCaptureContext(
+  pageUrl: string,
+  app?: DevNotesAppIdentity | null
+): TaskCaptureContext | null {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
 
   const normalizedUrl = normalizePageUrl(pageUrl || window.location.pathname);
@@ -47,11 +66,14 @@ export function buildCaptureContext(pageUrl: string): TaskCaptureContext | null 
     typeof Intl !== 'undefined'
       ? Intl.DateTimeFormat().resolvedOptions().timeZone || null
       : null;
+  const identity = normalizeAppIdentity(app);
+  const url = buildFullPageUrl(normalizedUrl);
 
   return {
     captured_at: new Date().toISOString(),
     route_label: deriveRouteLabelFromUrl(normalizedUrl),
     path,
+    ...(url ? { url } : {}),
     browser: {
       name: detectBrowserName(navigator.userAgent || ''),
       user_agent: navigator.userAgent || 'unknown',
@@ -63,6 +85,8 @@ export function buildCaptureContext(pageUrl: string): TaskCaptureContext | null 
       height: window.innerHeight,
       pixel_ratio: window.devicePixelRatio || 1,
     },
+    screen: { width: window.screen.width, height: window.screen.height },
     timezone,
+    ...(identity ? { app: identity } : {}),
   };
 }

@@ -41,6 +41,7 @@ __export(index_exports, {
   buildCaptureContext: () => buildCaptureContext,
   buildForgeDebugPrompt: () => buildForgeDebugPrompt,
   calculateBugPositionFromPoint: () => calculateBugPositionFromPoint,
+  captureScreenshot: () => captureScreenshot,
   computeMenuRowBoxes: () => computeMenuRowBoxes,
   createDevNotesClient: () => createDevNotesClient,
   deriveRouteLabelFromUrl: () => deriveRouteLabelFromUrl,
@@ -48,6 +49,8 @@ __export(index_exports, {
   formatAiFixPayloadForCopy: () => formatAiFixPayloadForCopy,
   getInitialNarrativeTab: () => getInitialNarrativeTab,
   getInitialTaskStatus: () => getInitialTaskStatus,
+  isProofCaptureSupported: () => isProofCaptureSupported,
+  isRecordingSupported: () => isRecordingSupported,
   menuKnobStyle: () => menuKnobStyle,
   menuPalette: () => menuPalette,
   menuPanelStyle: () => menuPanelStyle,
@@ -59,6 +62,7 @@ __export(index_exports, {
   resolveBugReportCoordinates: () => resolveBugReportCoordinates,
   resolveMenuScheme: () => resolveMenuScheme,
   shouldRequireExplicitStatusSelection: () => shouldRequireExplicitStatusSelection,
+  startRecording: () => startRecording,
   useBugReportPosition: () => useBugReportPosition,
   useDevNotes: () => useDevNotes
 });
@@ -71,28 +75,23 @@ var import_react2 = require("react");
 var import_react = require("react");
 var sharedContainer = null;
 var refCount = 0;
-function syncBodyStyles(el) {
-  const bodyStyles = getComputedStyle(document.body);
-  el.style.fontFamily = bodyStyles.fontFamily;
-  el.style.color = bodyStyles.color;
-  el.style.fontSize = bodyStyles.fontSize;
-  el.style.lineHeight = bodyStyles.lineHeight;
-}
 function getOrCreateContainer() {
   if (sharedContainer) return sharedContainer;
   const el = document.createElement("div");
   el.setAttribute("data-devnotes-layer", "");
+  el.setAttribute("data-devnotes-ui", "");
   el.style.cssText = [
     "position:fixed",
     "top:0",
     "left:0",
-    "width:100vw",
+    "width:100%",
     "height:100vh",
+    // Where supported: excludes the mobile browser bar the launcher would hide behind.
+    "height:100dvh",
     "pointer-events:none",
     "z-index:2147483646",
     "overflow:visible"
   ].join(";");
-  syncBodyStyles(el);
   return el;
 }
 function useDevNotesContainer() {
@@ -112,7 +111,6 @@ function useDevNotesContainer() {
     const recalc = () => {
       const r = el.getBoundingClientRect();
       offsetRef.current = { x: r.left, y: r.top };
-      syncBodyStyles(el);
     };
     const scheduleRecalc = () => {
       if (rafId2 !== null) return;
@@ -167,6 +165,64 @@ function useDevNotesContainer() {
   return { container, compensate };
 }
 
+// src/internal/urlSecrets.ts
+var REDACTED = "REDACTED";
+var SECRET_WORDS = /* @__PURE__ */ new Set([
+  "auth",
+  "authorization",
+  "bearer",
+  "code",
+  "cred",
+  "creds",
+  "hash",
+  "hmac",
+  "key",
+  "keys",
+  "nonce",
+  "otp",
+  "pass",
+  "passcode",
+  "passphrase",
+  "pin",
+  "pwd",
+  "sid",
+  "sig",
+  "ticket"
+]);
+var SECRET_PARTS = /token|passw|secret|session|sessid|signature|credential|apikey|accesskey|jwt|saml|authcode/i;
+var JSON_WEB_TOKEN = /\beyJ[\w-]{5,}\.[\w-]+/;
+function isSecretName(name) {
+  if (SECRET_PARTS.test(name.replace(/[-_.\s]/g, ""))) return true;
+  return name.replace(/([a-z\d])([A-Z])/g, "$1 $2").split(/[^A-Za-z]+/).some((word) => SECRET_WORDS.has(word.toLowerCase()));
+}
+function decode(text) {
+  try {
+    return decodeURIComponent(text.replace(/\+/g, " "));
+  } catch {
+    return text;
+  }
+}
+function containsUrlSecret(text) {
+  for (let value = text, level = 0; level < 4; level += 1) {
+    if (JSON_WEB_TOKEN.test(value)) return true;
+    for (const [, name] of value.matchAll(/(?:^|[?&#;/])([^?&#;/=]+)=[^?&#;]/g)) {
+      if (isSecretName(name)) return true;
+    }
+    const next = decode(value);
+    if (next === value) return false;
+    value = next;
+  }
+  return false;
+}
+function redactQuery(query) {
+  const params = new URLSearchParams();
+  new URLSearchParams(query).forEach((value, name) => {
+    const secret = value !== "" && (isSecretName(name) || containsUrlSecret(value));
+    params.append(name, secret ? REDACTED : value);
+  });
+  return params.toString();
+}
+
 // src/internal/bugAnchors.ts
 var normalizePageUrl = (value) => {
   const trimmed = value.trim();
@@ -175,8 +231,7 @@ var normalizePageUrl = (value) => {
   const [rawPath, queryString] = pathAndQuery.split("?");
   const withoutTrailing = rawPath.replace(/\/+$/, "") || "/";
   if (queryString) {
-    const params = new URLSearchParams(queryString);
-    const normalizedQuery = params.toString();
+    const normalizedQuery = redactQuery(queryString);
     if (normalizedQuery) {
       return `${withoutTrailing}?${normalizedQuery}`;
     }
@@ -424,7 +479,7 @@ var describeRole = (element) => {
 };
 var isInteractiveClickTarget = (element) => {
   if (element.closest(
-    "[data-bug-form],[data-bug-dot],[data-bug-menu],[data-pending-dot],[data-devnotes-recorder]"
+    "[data-devnotes-ui],[data-bug-form],[data-bug-dot],[data-bug-menu],[data-pending-dot],[data-devnotes-recorder]"
   )) {
     return false;
   }
@@ -578,6 +633,32 @@ var startStoryRecording = (onStep) => {
 // src/internal/core-types.ts
 var USER_STORY_TYPE_NAME = "User Stories (Test Cases)";
 
+// src/internal/appIdentity.ts
+function toSafeHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+function normalizeAppIdentity(app) {
+  const name = typeof app?.name === "string" ? app.name.trim() : "";
+  if (!app || !name) return null;
+  const description = typeof app.description === "string" ? app.description.trim() : "";
+  const url = toSafeHttpUrl(app.url);
+  const repositoryUrl = toSafeHttpUrl(app.repositoryUrl);
+  const appStoreUrl = toSafeHttpUrl(app.appStoreUrl);
+  return {
+    name,
+    ...description ? { description } : {},
+    ...url ? { url } : {},
+    ...repositoryUrl ? { repositoryUrl } : {},
+    ...appStoreUrl ? { appStoreUrl } : {}
+  };
+}
+
 // src/DevNotesProvider.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var DevNotesContext = (0, import_react2.createContext)(null);
@@ -592,6 +673,8 @@ function DevNotesProvider({ adapter, user, config, children }) {
   const aiProvider = config?.disableAi ? void 0 : config?.aiProvider;
   const requireAi = Boolean(config?.requireAi && aiProvider);
   const role = config?.role ?? "admin";
+  const appKey = JSON.stringify(normalizeAppIdentity(config?.app));
+  const app = (0, import_react2.useMemo)(() => JSON.parse(appKey), [appKey]);
   const onCreateUserStory = config?.onCreateUserStory;
   const fetchUserStories = config?.fetchUserStories;
   const canRecordUserStory = Boolean(onCreateUserStory);
@@ -1300,6 +1383,8 @@ Dev Notes`,
       error,
       forgeStatus,
       forgeError: forgeStatus?.connected === false ? forgeStatus.error : null,
+      app,
+      storagePrefix,
       dotContainer,
       compensate,
       showBugsAlways: showTasksAlways,
@@ -1360,6 +1445,8 @@ Dev Notes`,
       loading,
       error,
       forgeStatus,
+      app,
+      storagePrefix,
       dotContainer,
       compensate
     ]
@@ -1453,6 +1540,8 @@ var defaultContextValue = {
   error: null,
   forgeStatus: null,
   forgeError: null,
+  app: null,
+  storagePrefix: "devnotes",
   dotContainer: null,
   compensate: (vx, vy) => ({ x: vx, y: vy })
 };
@@ -1680,24 +1769,392 @@ function boxesOverlap(a, b) {
 
 // src/DevNotesButton.tsx
 var import_react15 = require("react");
-var import_react_dom2 = require("react-dom");
+var import_react_dom3 = require("react-dom");
 
-// src/DevNotesMenu.tsx
-var import_react9 = require("react");
-var import_fi7 = require("react-icons/fi");
-
-// src/DevNotesTaskListModal.tsx
-var import_react8 = require("react");
-var import_fi6 = require("react-icons/fi");
-
-// src/DevNotesForm.tsx
-var import_react5 = require("react");
-var import_fi4 = require("react-icons/fi");
-
-// src/DevNotesDiscussion.tsx
+// src/DevNotesLauncher.tsx
 var import_react3 = require("react");
 var import_fi = require("react-icons/fi");
+
+// src/internal/launcherPosition.ts
+var LAUNCHER_SIZE = 48;
+var LAUNCHER_EDGE = 12;
+var DEFAULT_LAUNCHER_POSITION = { left: 16, bottom: 16 };
+var storageKey = (storagePrefix) => `${storagePrefix}_launcher_position`;
+function clampLauncherPosition(position, viewport) {
+  const clamp2 = (value, extent) => Math.max(LAUNCHER_EDGE, Math.min(value, extent - LAUNCHER_SIZE - LAUNCHER_EDGE));
+  return {
+    left: clamp2(position.left, viewport.width),
+    bottom: clamp2(position.bottom, viewport.height)
+  };
+}
+function readLauncherPosition(storagePrefix) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(storageKey(storagePrefix)) || "null");
+    return Number.isFinite(stored?.left) && Number.isFinite(stored?.bottom) ? { left: stored.left, bottom: stored.bottom } : null;
+  } catch {
+    return null;
+  }
+}
+function storeLauncherPosition(storagePrefix, position) {
+  try {
+    if (position) localStorage.setItem(storageKey(storagePrefix), JSON.stringify(position));
+    else localStorage.removeItem(storageKey(storagePrefix));
+  } catch {
+  }
+}
+
+// src/DevNotesLauncher.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
+var DRAG_THRESHOLD = 4;
+var CLICK_AFTER_DRAG_MS = 300;
+var KEYBOARD_STEP = 16;
+var ARROW_STEPS = {
+  ArrowLeft: { left: -KEYBOARD_STEP, bottom: 0 },
+  ArrowRight: { left: KEYBOARD_STEP, bottom: 0 },
+  ArrowUp: { left: 0, bottom: KEYBOARD_STEP },
+  ArrowDown: { left: 0, bottom: -KEYBOARD_STEP }
+};
+function badgeStyle(background) {
+  return {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: 20,
+    height: 20,
+    padding: "0 5px",
+    boxSizing: "border-box",
+    borderRadius: 9999,
+    border: "2px solid #ffffff",
+    background,
+    color: "#ffffff",
+    fontSize: 11,
+    fontWeight: 700,
+    lineHeight: 1
+  };
+}
+function DevNotesLauncher({
+  buttonRef,
+  icon: Icon = import_fi.FiMessageSquare,
+  panelOpen,
+  position,
+  onMove,
+  onActivate
+}) {
+  const { dotContainer, isEnabled, tasks, forgeStatus } = useDevNotes();
+  const [hovered, setHovered] = (0, import_react3.useState)(false);
+  const [focused, setFocused] = (0, import_react3.useState)(false);
+  const [dragging, setDragging] = (0, import_react3.useState)(false);
+  const dragRef = (0, import_react3.useRef)(null);
+  const dragEndedAtRef = (0, import_react3.useRef)(0);
+  const measure = () => ({
+    width: dotContainer?.clientWidth || window.innerWidth,
+    height: dotContainer?.clientHeight || window.innerHeight
+  });
+  const [viewport, setViewport] = (0, import_react3.useState)(measure);
+  (0, import_react3.useEffect)(() => {
+    const onResize = () => setViewport(measure());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [dotContainer]);
+  const shown = clampLauncherPosition(position, viewport);
+  const onPointerDown = (event) => {
+    if (event.button !== 0) return;
+    dragEndedAtRef.current = 0;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      from: shown,
+      moved: false
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+    }
+  };
+  const draggedTo = (event) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return null;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return null;
+    drag.moved = true;
+    return clampLauncherPosition(
+      { left: drag.from.left + dx, bottom: drag.from.bottom - dy },
+      measure()
+    );
+  };
+  const onPointerMove = (event) => {
+    const next = draggedTo(event);
+    if (!next) return;
+    setDragging(true);
+    onMove(next, false);
+  };
+  const onPointerUp = (event) => {
+    const next = draggedTo(event);
+    dragRef.current = null;
+    setDragging(false);
+    if (!next) return;
+    onMove(next, true);
+    dragEndedAtRef.current = Date.now();
+  };
+  const onPointerCancel = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    setDragging(false);
+    if (drag?.moved) onMove(drag.from, true);
+  };
+  const onClick = (event) => {
+    if (Date.now() - dragEndedAtRef.current < CLICK_AFTER_DRAG_MS) {
+      event.preventDefault();
+      return;
+    }
+    onActivate();
+  };
+  const onHandleKeyDown = (event) => {
+    const step = ARROW_STEPS[event.key];
+    if (!step) return;
+    event.preventDefault();
+    onMove(
+      clampLauncherPosition(
+        { left: shown.left + step.left, bottom: shown.bottom + step.bottom },
+        viewport
+      ),
+      true
+    );
+  };
+  const dragHandlers = { onPointerDown, onPointerMove, onPointerUp, onPointerCancel };
+  const handleVisible = hovered || focused || dragging;
+  const openCount = tasks.filter(
+    (task) => task.status === "Open" || task.status === "In Progress" || task.status === "Needs Review"
+  ).length;
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+    "div",
+    {
+      "data-devnotes-ui": true,
+      "data-devnotes-launcher": true,
+      "data-bug-menu": true,
+      style: {
+        position: "absolute",
+        left: shown.left,
+        bottom: shown.bottom,
+        width: LAUNCHER_SIZE,
+        height: LAUNCHER_SIZE,
+        zIndex: 9990,
+        pointerEvents: "auto"
+      },
+      onPointerEnter: () => setHovered(true),
+      onPointerLeave: () => setHovered(false),
+      onFocus: () => setFocused(true),
+      onBlur: () => setFocused(false),
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+          "button",
+          {
+            ref: buttonRef,
+            type: "button",
+            "data-devnotes-launcher-button": true,
+            "aria-label": isEnabled ? "DevNotes: stop placing a marker" : "DevNotes",
+            title: isEnabled ? "Stop placing a marker" : "DevNotes",
+            "aria-haspopup": "dialog",
+            "aria-expanded": panelOpen,
+            onClick,
+            ...dragHandlers,
+            style: {
+              position: "relative",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: LAUNCHER_SIZE,
+              height: LAUNCHER_SIZE,
+              margin: 0,
+              padding: 0,
+              boxSizing: "border-box",
+              borderRadius: 9999,
+              border: "2px solid #ffffff",
+              background: isEnabled ? "#dc2626" : "#111827",
+              color: "#ffffff",
+              boxShadow: "0 0 0 1px rgba(17,24,39,0.35), 0 6px 20px rgba(0,0,0,0.35)",
+              cursor: dragging ? "grabbing" : "pointer",
+              touchAction: "none",
+              userSelect: "none"
+            },
+            children: [
+              isEnabled ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiX, { size: 22, color: "#ffffff" }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Icon, { size: 22, color: "#ffffff" }),
+              forgeStatus?.connected === false ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { "aria-hidden": "true", title: "Forge is disconnected", style: badgeStyle("#b45309"), children: "!" }) : openCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { "aria-hidden": "true", style: badgeStyle("#dc2626"), children: openCount > 99 ? "99+" : openCount })
+            ]
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+          "button",
+          {
+            type: "button",
+            "data-devnotes-launcher-handle": true,
+            "aria-label": "Move DevNotes. Drag, or use the arrow keys.",
+            title: "Drag, or use the arrow keys, to move DevNotes",
+            onKeyDown: onHandleKeyDown,
+            ...dragHandlers,
+            style: {
+              position: "absolute",
+              top: -10,
+              left: -10,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 24,
+              height: 24,
+              margin: 0,
+              padding: 0,
+              boxSizing: "border-box",
+              borderRadius: 9999,
+              border: "1px solid #9ca3af",
+              background: "#ffffff",
+              color: "#111827",
+              boxShadow: "0 2px 6px rgba(0,0,0,0.3)",
+              cursor: dragging ? "grabbing" : "grab",
+              touchAction: "none",
+              userSelect: "none",
+              // Hidden, not removed: it must stay reachable with the Tab key.
+              opacity: handleVisible ? 1 : 0,
+              pointerEvents: handleVisible ? "auto" : "none"
+            },
+            children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiMove, { size: 13, color: "#111827" })
+          }
+        )
+      ]
+    }
+  );
+}
+
+// src/DevNotesOverlay.tsx
+var import_react11 = require("react");
+var import_react_dom2 = require("react-dom");
+var import_fi8 = require("react-icons/fi");
+
+// src/DevNotesForm.tsx
+var import_react6 = require("react");
+var import_fi5 = require("react-icons/fi");
+
+// src/internal/proofCapture.ts
+function isProofCaptureSupported() {
+  return typeof navigator !== "undefined" && !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function";
+}
+function isRecordingSupported() {
+  return isProofCaptureSupported() && typeof MediaRecorder !== "undefined";
+}
+function timestamp() {
+  return (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+}
+function stopStream(stream) {
+  stream.getTracks().forEach((t) => t.stop());
+}
+async function grabFrame(stream) {
+  const video = document.createElement("video");
+  video.srcObject = stream;
+  video.muted = true;
+  video.playsInline = true;
+  await video.play();
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  const width = video.videoWidth || 1280;
+  const height = video.videoHeight || 720;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D context unavailable.");
+  ctx.drawImage(video, 0, 0, width, height);
+  video.pause();
+  video.srcObject = null;
+  return canvas;
+}
+async function captureScreenshot() {
+  if (!isProofCaptureSupported()) {
+    throw new Error("Screen capture is not supported in this browser.");
+  }
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: false
+  });
+  try {
+    const canvas = await grabFrame(stream);
+    const blob = await new Promise(
+      (resolve) => canvas.toBlob((b) => resolve(b), "image/png")
+    );
+    if (!blob) throw new Error("Failed to encode screenshot.");
+    return { blob, filename: `proof-${timestamp()}.png`, kind: "screenshot" };
+  } finally {
+    stopStream(stream);
+  }
+}
+function pickRecordingMime() {
+  const candidates = [
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+    "video/mp4"
+  ];
+  if (typeof MediaRecorder === "undefined") return void 0;
+  return candidates.find((c) => MediaRecorder.isTypeSupported(c));
+}
+async function startRecording(opts) {
+  if (!isRecordingSupported()) {
+    throw new Error("Screen recording is not supported in this browser.");
+  }
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: opts?.audio ?? false
+  });
+  const mime = pickRecordingMime();
+  const recorder = new MediaRecorder(
+    stream,
+    mime ? { mimeType: mime } : void 0
+  );
+  const chunks = [];
+  recorder.addEventListener("dataavailable", (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  });
+  recorder.start();
+  stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+    if (recorder.state !== "inactive") recorder.stop();
+  });
+  return {
+    stream,
+    stop: () => new Promise((resolve, reject) => {
+      recorder.addEventListener(
+        "stop",
+        () => {
+          stopStream(stream);
+          const type = recorder.mimeType || mime || "video/webm";
+          const blob = new Blob(chunks, { type });
+          const ext = type.includes("mp4") ? "mp4" : "webm";
+          resolve({
+            blob,
+            filename: `proof-${timestamp()}.${ext}`,
+            kind: "recording"
+          });
+        },
+        { once: true }
+      );
+      recorder.addEventListener(
+        "error",
+        () => reject(new Error("Recording failed."))
+      );
+      if (recorder.state !== "inactive") recorder.stop();
+    }),
+    cancel: () => {
+      if (recorder.state !== "inactive") recorder.stop();
+      stopStream(stream);
+    }
+  };
+}
+
+// src/DevNotesDiscussion.tsx
+var import_react4 = require("react");
+var import_fi2 = require("react-icons/fi");
+var import_jsx_runtime3 = require("react/jsx-runtime");
 var messageCache = /* @__PURE__ */ new Map();
 var MESSAGE_CACHE_MAX = 50;
 var getCachedMessages = (reportId) => {
@@ -1763,23 +2220,23 @@ var detectMentionAtCaret = (root) => {
 };
 function DevNotesDiscussion({ report }) {
   const { user, adapter, markMessagesAsRead, userProfiles, collaborators, onNotify } = useDevNotes();
-  const [messages, setMessages] = (0, import_react3.useState)([]);
-  const [loadingMessages, setLoadingMessages] = (0, import_react3.useState)(true);
-  const [sending, setSending] = (0, import_react3.useState)(false);
-  const [newMessage, setNewMessage] = (0, import_react3.useState)("");
-  const [editingMessageId, setEditingMessageId] = (0, import_react3.useState)(null);
-  const [editDraft, setEditDraft] = (0, import_react3.useState)("");
-  const [editLoading, setEditLoading] = (0, import_react3.useState)(false);
-  const [deletingId, setDeletingId] = (0, import_react3.useState)(null);
-  const editorRef = (0, import_react3.useRef)(null);
-  const mentionInfoRef = (0, import_react3.useRef)(null);
-  const [mentionRange, setMentionRange] = (0, import_react3.useState)(null);
-  const [mentionQuery, setMentionQuery] = (0, import_react3.useState)("");
-  const [mentionHighlight, setMentionHighlight] = (0, import_react3.useState)(0);
-  const [mentionCaret, setMentionCaret] = (0, import_react3.useState)(null);
-  const lastMentionQueryRef = (0, import_react3.useRef)(null);
-  const optionRefs = (0, import_react3.useRef)([]);
-  const [favoriteIds, setFavoriteIds] = (0, import_react3.useState)(() => {
+  const [messages, setMessages] = (0, import_react4.useState)([]);
+  const [loadingMessages, setLoadingMessages] = (0, import_react4.useState)(true);
+  const [sending, setSending] = (0, import_react4.useState)(false);
+  const [newMessage, setNewMessage] = (0, import_react4.useState)("");
+  const [editingMessageId, setEditingMessageId] = (0, import_react4.useState)(null);
+  const [editDraft, setEditDraft] = (0, import_react4.useState)("");
+  const [editLoading, setEditLoading] = (0, import_react4.useState)(false);
+  const [deletingId, setDeletingId] = (0, import_react4.useState)(null);
+  const editorRef = (0, import_react4.useRef)(null);
+  const mentionInfoRef = (0, import_react4.useRef)(null);
+  const [mentionRange, setMentionRange] = (0, import_react4.useState)(null);
+  const [mentionQuery, setMentionQuery] = (0, import_react4.useState)("");
+  const [mentionHighlight, setMentionHighlight] = (0, import_react4.useState)(0);
+  const [mentionCaret, setMentionCaret] = (0, import_react4.useState)(null);
+  const lastMentionQueryRef = (0, import_react4.useRef)(null);
+  const optionRefs = (0, import_react4.useRef)([]);
+  const [favoriteIds, setFavoriteIds] = (0, import_react4.useState)(() => {
     try {
       const raw = typeof window !== "undefined" && window.localStorage.getItem(MENTION_FAVORITES_KEY);
       return new Set(raw ? JSON.parse(raw) : []);
@@ -1787,7 +2244,7 @@ function DevNotesDiscussion({ report }) {
       return /* @__PURE__ */ new Set();
     }
   });
-  const toggleFavorite = (0, import_react3.useCallback)((id) => {
+  const toggleFavorite = (0, import_react4.useCallback)((id) => {
     if (!id) return;
     setFavoriteIds((prev) => {
       const next = new Set(prev);
@@ -1800,8 +2257,8 @@ function DevNotesDiscussion({ report }) {
       return next;
     });
   }, []);
-  const [copySelf, setCopySelf] = (0, import_react3.useState)(false);
-  const closeMention = (0, import_react3.useCallback)(() => {
+  const [copySelf, setCopySelf] = (0, import_react4.useState)(false);
+  const closeMention = (0, import_react4.useCallback)(() => {
     mentionInfoRef.current = null;
     setMentionRange(null);
     setMentionQuery("");
@@ -1809,7 +2266,7 @@ function DevNotesDiscussion({ report }) {
     setMentionCaret(null);
     lastMentionQueryRef.current = null;
   }, []);
-  const updateMentionTracking = (0, import_react3.useCallback)(() => {
+  const updateMentionTracking = (0, import_react4.useCallback)(() => {
     const editor = editorRef.current;
     if (!editor) return;
     const mention = detectMentionAtCaret(editor);
@@ -1836,7 +2293,7 @@ function DevNotesDiscussion({ report }) {
       closeMention();
     }
   }, [closeMention]);
-  const mentionCandidates = (0, import_react3.useMemo)(() => {
+  const mentionCandidates = (0, import_react4.useMemo)(() => {
     const map = /* @__PURE__ */ new Map();
     collaborators.forEach((c) => {
       if (c.id) map.set(c.id, c);
@@ -1856,7 +2313,7 @@ function DevNotesDiscussion({ report }) {
       return aLabel.localeCompare(bLabel);
     });
   }, [collaborators, userProfiles]);
-  const mentionOptions = (0, import_react3.useMemo)(() => {
+  const mentionOptions = (0, import_react4.useMemo)(() => {
     if (!mentionRange) return [];
     const query = mentionQuery.trim();
     const base = !query ? mentionCandidates : mentionCandidates.filter((c) => {
@@ -1870,7 +2327,7 @@ function DevNotesDiscussion({ report }) {
     });
   }, [mentionCandidates, mentionQuery, mentionRange, favoriteIds]);
   const hasNoMentionResults = Boolean(mentionRange && mentionOptions.length === 0);
-  (0, import_react3.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!mentionRange) {
       setMentionHighlight(0);
       return;
@@ -1880,7 +2337,7 @@ function DevNotesDiscussion({ report }) {
       return Math.min(prev, mentionOptions.length - 1);
     });
   }, [mentionOptions, mentionRange]);
-  (0, import_react3.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!mentionRange) return;
     const el = optionRefs.current[mentionHighlight];
     if (el) el.scrollIntoView({ block: "nearest" });
@@ -1936,7 +2393,7 @@ function DevNotesDiscussion({ report }) {
     setNewMessage(getEditorText(editor));
     closeMention();
   };
-  const loadMessages = (0, import_react3.useCallback)(
+  const loadMessages = (0, import_react4.useCallback)(
     async (reportId, { silent } = { silent: false }) => {
       if (!reportId) {
         setMessages([]);
@@ -1960,7 +2417,7 @@ function DevNotesDiscussion({ report }) {
     },
     [adapter]
   );
-  (0, import_react3.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!report?.id) {
       setMessages([]);
       setLoadingMessages(false);
@@ -1975,7 +2432,7 @@ function DevNotesDiscussion({ report }) {
       loadMessages(report.id);
     }
   }, [report?.id, loadMessages]);
-  (0, import_react3.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!report?.id || !messages.length) return;
     const unreadMessageIds = messages.filter((message) => message.author_id !== user?.id).map((message) => message.id);
     if (unreadMessageIds.length) {
@@ -2148,15 +2605,15 @@ Dev Notes`,
     }
   };
   if (!report?.id) {
-    return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "rounded-2xl border border-slate-200 bg-slate-50/80 p-4 shadow-sm", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-start gap-3 rounded-xl border border-dashed border-slate-200 bg-white/80 p-4", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex h-9 w-9 items-center justify-center rounded-full bg-slate-900 text-white", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiMessageSquare, { size: 16 }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "min-w-0", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "text-sm font-semibold text-slate-900", children: "Conversation locked" }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "mt-1 text-sm leading-6 text-slate-600", children: "Save this task first to open the note thread." })
+    return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { "data-devnotes-ui": true, className: "rounded-2xl border border-slate-200 bg-slate-50/80 p-4 shadow-sm", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-start gap-3 rounded-xl border border-dashed border-slate-200 bg-white/80 p-4", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex h-9 w-9 items-center justify-center rounded-full bg-slate-900 text-white", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiMessageSquare, { size: 16 }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "min-w-0", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm font-semibold text-slate-900", children: "Conversation locked" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "mt-1 text-sm leading-6 text-slate-600", children: "Save this task first to open the note thread." })
       ] })
     ] }) });
   }
-  const mentionLabels = (0, import_react3.useMemo)(
+  const mentionLabels = (0, import_react4.useMemo)(
     () => mentionCandidates.map((c) => ({ collaborator: c, label: (c.full_name || c.email || "").trim() })).filter((x) => x.label).sort((a, b) => b.label.length - a.label.length),
     [mentionCandidates]
   );
@@ -2176,15 +2633,15 @@ Dev Notes`,
           }
           const { full_name, email } = match.collaborator;
           nodes.push(
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
               "span",
               {
                 title: email || void 0,
                 className: "mx-0.5 inline-flex items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 align-baseline text-xs font-medium text-blue-700",
                 children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiAtSign, { size: 10, className: "shrink-0 text-blue-400" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: full_name || email }),
-                  full_name && email && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "text-blue-400", children: email })
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiAtSign, { size: 10, className: "shrink-0 text-blue-400" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: full_name || email }),
+                  full_name && email && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-blue-400", children: email })
                 ]
               },
               i
@@ -2205,34 +2662,34 @@ Dev Notes`,
     if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
     return name.slice(0, 2).toUpperCase();
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex h-full flex-col gap-4", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex-1 min-h-0 max-h-[360px] overflow-y-auto pr-1", children: loadingMessages ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex justify-center py-12", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" }) }) : messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-center rounded-xl border border-dashed border-slate-300 bg-white p-4", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-700", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiMessageSquare, { size: 16 }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "ml-3", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "text-sm font-medium text-slate-900", children: "No notes yet" }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "text-sm text-slate-600", children: "Add context, ask for help, or mention a teammate." })
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { "data-devnotes-ui": true, className: "flex h-full flex-col gap-4", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex-1 min-h-0 max-h-[360px] overflow-y-auto pr-1", children: loadingMessages ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex justify-center py-12", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" }) }) : messages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center rounded-xl border border-dashed border-slate-300 bg-white p-4", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-700", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiMessageSquare, { size: 16 }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "ml-3", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm font-medium text-slate-900", children: "No notes yet" }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm text-slate-600", children: "Add context, ask for help, or mention a teammate." })
       ] })
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex flex-col gap-3", children: messages.map((message) => {
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex flex-col gap-3", children: messages.map((message) => {
       const badge = directionBadge(message.author_id);
       const authorLabel = message.author?.full_name || message.author?.email || (message.author_id === report.created_by ? "Reporter" : "Team");
       const canManage = user?.id && message.author_id === user.id;
       const wasUpdated = message.updated_at && new Date(message.updated_at).toISOString() !== new Date(message.created_at).toISOString();
-      return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+      return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
         "div",
         {
           className: "rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md",
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "mb-2 flex items-start justify-between gap-3", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-center gap-3", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white", children: getInitials(authorLabel) }),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-center gap-2", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "text-sm font-semibold text-slate-900", children: authorLabel }),
-                    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: `rounded-full px-2 py-0.5 text-[0.65rem] font-medium ${badge.className}`, children: badge.label })
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "mb-2 flex items-start justify-between gap-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-3", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white", children: getInitials(authorLabel) }),
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-2", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-sm font-semibold text-slate-900", children: authorLabel }),
+                    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: `rounded-full px-2 py-0.5 text-[0.65rem] font-medium ${badge.className}`, children: badge.label })
                   ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("p", { className: "text-xs text-slate-500", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("p", { className: "text-xs text-slate-500", children: [
                     formatTimestamp(message.created_at),
-                    wasUpdated && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "text-slate-400", children: [
+                    wasUpdated && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "text-slate-400", children: [
                       " ",
                       "\xB7 Updated ",
                       formatTimestamp(message.updated_at)
@@ -2240,8 +2697,8 @@ Dev Notes`,
                   ] })
                 ] })
               ] }),
-              canManage && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-center gap-1", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+              canManage && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-1", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2249,10 +2706,10 @@ Dev Notes`,
                     onClick: () => startEditing(message),
                     "aria-label": "Edit note",
                     title: "Edit note",
-                    children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiEdit2, { size: 14 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiEdit2, { size: 14 })
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2261,13 +2718,13 @@ Dev Notes`,
                     disabled: deletingId === message.id,
                     "aria-label": "Delete note",
                     title: "Delete note",
-                    children: deletingId === message.id ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700" }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiTrash2, { size: 14 })
+                    children: deletingId === message.id ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700" }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiTrash2, { size: 14 })
                   }
                 )
               ] })
             ] }),
-            editingMessageId === message.id ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "mt-3 flex flex-col gap-2", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+            editingMessageId === message.id ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "mt-3 flex flex-col gap-2", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                 "textarea",
                 {
                   value: editDraft,
@@ -2276,8 +2733,8 @@ Dev Notes`,
                   className: "w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-3 text-sm text-slate-900 outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900/20"
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex justify-end gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-end gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2286,7 +2743,7 @@ Dev Notes`,
                     children: "Cancel"
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2297,16 +2754,16 @@ Dev Notes`,
                   }
                 )
               ] })
-            ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "whitespace-pre-wrap text-sm text-slate-700", children: renderMessageBody(message.body) })
+            ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "whitespace-pre-wrap text-sm text-slate-700", children: renderMessageBody(message.body) })
           ]
         },
         message.id
       );
     }) }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "rounded-2xl border border-slate-200 bg-white p-3 shadow-sm", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "relative rounded-xl border border-slate-300 bg-slate-50 transition focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900/20", children: [
-        !newMessage && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "pointer-events-none absolute left-3 top-3 text-sm text-slate-400", children: "Add a reply or request more info..." }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "rounded-2xl border border-slate-200 bg-white p-3 shadow-sm", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "relative rounded-xl border border-slate-300 bg-slate-50 transition focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900/20", children: [
+        !newMessage && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pointer-events-none absolute left-3 top-3 text-sm text-slate-400", children: "Add a reply or request more info..." }),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
           "div",
           {
             ref: editorRef,
@@ -2328,24 +2785,24 @@ Dev Notes`,
           const fieldHeight = editor?.clientHeight ?? 0;
           const showAbove = fieldHeight > 0 && caret.top + caret.height + 200 > fieldHeight;
           const posStyle = showAbove ? { left: caret.left, bottom: Math.max(fieldHeight - caret.top + 4, 0) } : { left: caret.left, top: caret.top + caret.height + 4 };
-          return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+          return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
             "div",
             {
               className: "absolute z-[2] max-h-[220px] min-w-[260px] max-w-[320px] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg",
               style: posStyle,
               children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sticky top-0 flex items-center gap-2 border-b border-slate-100 bg-white px-3 py-2 text-xs font-medium text-slate-500", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiAtSign, { size: 12 }),
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: "Mentions" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "ml-auto", children: "Type to filter, Enter to select" })
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "sticky top-0 flex items-center gap-2 border-b border-slate-100 bg-white px-3 py-2 text-xs font-medium text-slate-500", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiAtSign, { size: 12 }),
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: "Mentions" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "ml-auto", children: "Type to filter, Enter to select" })
                 ] }),
-                hasNoMentionResults ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "px-3 py-3", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("p", { className: "text-sm text-slate-500", children: [
+                hasNoMentionResults ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "px-3 py-3", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("p", { className: "text-sm text-slate-500", children: [
                   'No collaborators match "',
                   mentionQuery,
                   '"'
                 ] }) }) : mentionOptions.map((collaborator, index) => {
                   const isFav = favoriteIds.has(collaborator.id || "");
-                  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+                  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
                     "div",
                     {
                       ref: (el) => {
@@ -2358,11 +2815,11 @@ Dev Notes`,
                         setMentionHighlight(index);
                       },
                       children: [
-                        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "min-w-0 flex-1", children: [
-                          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "truncate text-sm font-medium text-slate-900", children: collaborator.full_name || collaborator.email || "Unknown" }),
-                          collaborator.email && collaborator.full_name && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "truncate text-xs text-slate-500", children: collaborator.email })
+                        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "min-w-0 flex-1", children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "truncate text-sm font-medium text-slate-900", children: collaborator.full_name || collaborator.email || "Unknown" }),
+                          collaborator.email && collaborator.full_name && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "truncate text-xs text-slate-500", children: collaborator.email })
                         ] }),
-                        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+                        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                           "button",
                           {
                             type: "button",
@@ -2374,7 +2831,7 @@ Dev Notes`,
                               e.stopPropagation();
                               toggleFavorite(collaborator.id || "");
                             },
-                            children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiStar, { size: 14, fill: isFav ? "currentColor" : "none" })
+                            children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiStar, { size: 14, fill: isFav ? "currentColor" : "none" })
                           }
                         )
                       ]
@@ -2387,24 +2844,24 @@ Dev Notes`,
           );
         })()
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "mt-2 flex flex-wrap items-center justify-between gap-3", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiAtSign, { size: 12, className: "shrink-0 text-slate-400" }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "mt-2 flex flex-wrap items-center justify-between gap-3", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiAtSign, { size: 12, className: "shrink-0 text-slate-400" }),
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
             "Notes are visible to everyone with access to Dev Notes. Use",
             " ",
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "font-semibold", children: "@" }),
+            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "font-semibold", children: "@" }),
             " to mention a teammate."
           ] })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "flex items-center gap-3", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-3", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
             "label",
             {
               className: "inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-slate-600",
               title: "Send yourself a copy of the notification so you can confirm it was delivered",
               children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                   "input",
                   {
                     type: "checkbox",
@@ -2413,11 +2870,11 @@ Dev Notes`,
                     onChange: (e) => setCopySelf(e.target.checked)
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: "CC/BCC me" })
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: "CC/BCC me" })
               ]
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
             "button",
             {
               type: "button",
@@ -2426,8 +2883,8 @@ Dev Notes`,
               disabled: !newMessage.trim() || sending,
               title: "Send note",
               children: [
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_fi.FiSend, { size: 14 }),
-                /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: sending ? "Sending..." : "Send" })
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiSend, { size: 14 }),
+                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: sending ? "Sending..." : "Send" })
               ]
             }
           )
@@ -2438,9 +2895,9 @@ Dev Notes`,
 }
 
 // src/AiDescriptionChat.tsx
-var import_react4 = require("react");
-var import_fi2 = require("react-icons/fi");
-var import_jsx_runtime3 = require("react/jsx-runtime");
+var import_react5 = require("react");
+var import_fi3 = require("react-icons/fi");
+var import_jsx_runtime4 = require("react/jsx-runtime");
 function AiDescriptionChat({
   initialDescription,
   context,
@@ -2450,33 +2907,33 @@ function AiDescriptionChat({
   onSaveWithoutAi,
   onUserResponded
 }) {
-  const [conversationHistory, setConversationHistory] = (0, import_react4.useState)([]);
-  const [userInput, setUserInput] = (0, import_react4.useState)("");
-  const [isLoading, setIsLoading] = (0, import_react4.useState)(false);
-  const [error, setError] = (0, import_react4.useState)(null);
-  const [finalizedDescription, setFinalizedDescription] = (0, import_react4.useState)(null);
-  const [isEditing, setIsEditing] = (0, import_react4.useState)(false);
-  const [editDraft, setEditDraft] = (0, import_react4.useState)("");
+  const [conversationHistory, setConversationHistory] = (0, import_react5.useState)([]);
+  const [userInput, setUserInput] = (0, import_react5.useState)("");
+  const [isLoading, setIsLoading] = (0, import_react5.useState)(false);
+  const [error, setError] = (0, import_react5.useState)(null);
+  const [finalizedDescription, setFinalizedDescription] = (0, import_react5.useState)(null);
+  const [isEditing, setIsEditing] = (0, import_react5.useState)(false);
+  const [editDraft, setEditDraft] = (0, import_react5.useState)("");
   const providerOptions = aiProvider.options?.length ? aiProvider.options : [{ id: "default", label: "AI" }];
-  const [selectedProviderId, setSelectedProviderId] = (0, import_react4.useState)(
+  const [selectedProviderId, setSelectedProviderId] = (0, import_react5.useState)(
     () => (typeof window !== "undefined" ? window.localStorage.getItem("devnotes_ai_provider") : null) || aiProvider.defaultOptionId || providerOptions[0]?.id || "default"
   );
-  const scrollRef = (0, import_react4.useRef)(null);
-  const textareaRef = (0, import_react4.useRef)(null);
-  (0, import_react4.useEffect)(() => {
+  const scrollRef = (0, import_react5.useRef)(null);
+  const textareaRef = (0, import_react5.useRef)(null);
+  (0, import_react5.useEffect)(() => {
     if (!providerOptions.some((option) => option.id === selectedProviderId)) {
       setSelectedProviderId(aiProvider.defaultOptionId || providerOptions[0]?.id || "default");
     }
   }, [aiProvider.defaultOptionId, providerOptions, selectedProviderId]);
-  const scrollToBottom = (0, import_react4.useCallback)(() => {
+  const scrollToBottom = (0, import_react5.useCallback)(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, []);
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     scrollToBottom();
   }, [conversationHistory, finalizedDescription, scrollToBottom]);
-  const callAiAssist = (0, import_react4.useCallback)(
+  const callAiAssist = (0, import_react5.useCallback)(
     async (history) => {
       setIsLoading(true);
       setError(null);
@@ -2512,14 +2969,14 @@ function AiDescriptionChat({
     },
     [initialDescription, context, aiProvider, selectedProviderId]
   );
-  const [hasStarted, setHasStarted] = (0, import_react4.useState)(false);
-  (0, import_react4.useEffect)(() => {
+  const [hasStarted, setHasStarted] = (0, import_react5.useState)(false);
+  (0, import_react5.useEffect)(() => {
     if (initialDescription.trim() && !hasStarted) {
       setHasStarted(true);
       callAiAssist([]);
     }
   }, [initialDescription, hasStarted]);
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem("devnotes_ai_provider", selectedProviderId);
     }
@@ -2575,12 +3032,12 @@ function AiDescriptionChat({
   };
   const assistantMessageCount = conversationHistory.filter((m) => m.role === "assistant").length;
   const showFinalizeButton = !finalizedDescription && assistantMessageCount >= 3;
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-col gap-3 rounded-xl border-2 border-purple-200 bg-gradient-to-b from-purple-50/50 to-white p-4 min-h-[200px] shadow-[0_0_0_3px_rgba(167,139,250,0.1)]", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-between items-center", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-2", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiZap, { size: 16, className: "text-purple-600" }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-sm font-semibold text-purple-700", children: "AI Description Review" }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-col gap-3 rounded-xl border-2 border-purple-200 bg-gradient-to-b from-purple-50/50 to-white p-4 min-h-[200px] shadow-[0_0_0_3px_rgba(167,139,250,0.1)]", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex justify-between items-center", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex items-center gap-2", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiZap, { size: 16, className: "text-purple-600" }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "text-sm font-semibold text-purple-700", children: "AI Description Review" }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
           "select",
           {
             "aria-label": "AI provider",
@@ -2588,54 +3045,54 @@ function AiDescriptionChat({
             value: selectedProviderId,
             onChange: (e) => setSelectedProviderId(e.target.value),
             disabled: isLoading,
-            children: providerOptions.map((option) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("option", { value: option.id, children: option.label }, option.id))
+            children: providerOptions.map((option) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("option", { value: option.id, children: option.label }, option.id))
           }
         )
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
         "button",
         {
           type: "button",
           className: "inline-flex items-center gap-1 px-2 py-1 text-xs rounded hover:bg-gray-200 text-gray-600",
           onClick: onCancel,
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiX, { size: 12 }),
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiX, { size: 12 }),
             "Close"
           ]
         }
       )
     ] }),
-    !hasStarted && !initialDescription.trim() && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex-1 flex items-center justify-center min-h-[120px]", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "text-center", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiZap, { size: 28, className: "mx-auto mb-2 text-purple-300" }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm text-gray-500", children: "Add a description first, then AI will ask clarifying questions and refine it." })
+    !hasStarted && !initialDescription.trim() && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "flex-1 flex items-center justify-center min-h-[120px]", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "text-center", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiZap, { size: 28, className: "mx-auto mb-2 text-purple-300" }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm text-gray-500", children: "Add a description first, then AI will ask clarifying questions and refine it." })
     ] }) }),
-    hasStarted && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+    hasStarted && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
       "div",
       {
         ref: scrollRef,
         className: "flex-1 min-h-[200px] max-h-[350px] overflow-y-auto pr-1",
-        children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-col gap-3", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex justify-end", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "bg-purple-50 border border-purple-200 rounded-lg p-3 max-w-[85%]", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-xs text-purple-600 font-medium mb-1", children: "Your Description" }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm whitespace-pre-wrap", children: initialDescription })
+        children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-col gap-3", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "flex justify-end", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "bg-purple-50 border border-purple-200 rounded-lg p-3 max-w-[85%]", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-xs text-purple-600 font-medium mb-1", children: "Your Description" }),
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm whitespace-pre-wrap", children: initialDescription })
           ] }) }),
           conversationHistory.map((msg, idx) => {
             const isAssistant = msg.role === "assistant";
             const isFinalMessage = finalizedDescription && idx === conversationHistory.length - 1;
             if (isFinalMessage) return null;
-            return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+            return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
               "div",
               {
                 className: `flex ${isAssistant ? "justify-start" : "justify-end"}`,
                 children: [
-                  isAssistant && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "w-6 h-6 rounded-full bg-purple-500 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 mr-2 mt-1", children: "AI" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+                  isAssistant && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "w-6 h-6 rounded-full bg-purple-500 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 mr-2 mt-1", children: "AI" }),
+                  /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                     "div",
                     {
                       className: `border rounded-lg p-3 max-w-[85%] ${isAssistant ? "bg-white border-gray-200" : "bg-purple-50 border-purple-200"}`,
                       children: [
-                        isAssistant && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-xs text-purple-600 font-medium mb-1", children: "AI Assistant" }),
-                        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm whitespace-pre-wrap", children: msg.content })
+                        isAssistant && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-xs text-purple-600 font-medium mb-1", children: "AI Assistant" }),
+                        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm whitespace-pre-wrap", children: msg.content })
                       ]
                     }
                   )
@@ -2644,31 +3101,31 @@ function AiDescriptionChat({
               idx
             );
           }),
-          isLoading && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-start", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "w-6 h-6 rounded-full bg-purple-500 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 mr-2 mt-1", children: "AI" }),
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "bg-white border border-gray-200 rounded-lg p-3", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-2", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "w-4 h-4 border-2 border-purple-300 border-t-purple-500 rounded-full animate-spin" }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-sm text-gray-500", children: "Analyzing..." })
+          isLoading && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex justify-start", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "w-6 h-6 rounded-full bg-purple-500 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 mr-2 mt-1", children: "AI" }),
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "bg-white border border-gray-200 rounded-lg p-3", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex items-center gap-2", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "w-4 h-4 border-2 border-purple-300 border-t-purple-500 rounded-full animate-spin" }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "text-sm text-gray-500", children: "Analyzing..." })
             ] }) })
           ] }),
           error && !isLoading && (() => {
             const isConfigError = /edge function|fetch|network/i.test(error);
-            return isConfigError ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "bg-gray-50 border border-gray-200 rounded-lg p-3", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm text-gray-600 mb-2", children: "AI refinement is not available right now. You can save your description as-is, or try again." }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+            return isConfigError ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "bg-gray-50 border border-gray-200 rounded-lg p-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm text-gray-600 mb-2", children: "AI refinement is not available right now. You can save your description as-is, or try again." }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                   "button",
                   {
                     type: "button",
                     className: "inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-700",
                     onClick: handleSaveWithoutAi,
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiCheck, { size: 14 }),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiCheck, { size: 14 }),
                       "Save without AI"
                     ]
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2678,10 +3135,10 @@ function AiDescriptionChat({
                   }
                 )
               ] })
-            ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "bg-red-50 border border-red-200 rounded-lg p-3", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm text-red-600 mb-2", children: error }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+            ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "bg-red-50 border border-red-200 rounded-lg p-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm text-red-600 mb-2", children: error }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2690,14 +3147,14 @@ function AiDescriptionChat({
                     children: "Retry"
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                   "button",
                   {
                     type: "button",
                     className: "inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-700",
                     onClick: handleSaveWithoutAi,
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiCheck, { size: 14 }),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiCheck, { size: 14 }),
                       "Save without AI"
                     ]
                   }
@@ -2705,13 +3162,13 @@ function AiDescriptionChat({
               ] })
             ] });
           })(),
-          finalizedDescription && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "bg-green-50 border-2 border-green-300 rounded-lg p-4", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "flex justify-between items-center mb-2", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-2", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-xs font-bold text-green-700", children: "AI-Reviewed Description" }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-[0.6rem] px-1.5 py-0.5 rounded bg-green-100 text-green-800", children: "Ready" })
+          finalizedDescription && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "bg-green-50 border-2 border-green-300 rounded-lg p-4", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "flex justify-between items-center mb-2", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex items-center gap-2", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "text-xs font-bold text-green-700", children: "AI-Reviewed Description" }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "text-[0.6rem] px-1.5 py-0.5 rounded bg-green-100 text-green-800", children: "Ready" })
             ] }) }),
-            isEditing ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-col gap-2", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+            isEditing ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-col gap-2", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
                 "textarea",
                 {
                   value: editDraft,
@@ -2720,8 +3177,8 @@ function AiDescriptionChat({
                   className: "w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-end gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex justify-end gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
                   "button",
                   {
                     type: "button",
@@ -2730,7 +3187,7 @@ function AiDescriptionChat({
                     children: "Cancel Edit"
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                   "button",
                   {
                     type: "button",
@@ -2738,35 +3195,35 @@ function AiDescriptionChat({
                     onClick: handleAccept,
                     disabled: !editDraft.trim(),
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiCheck, { size: 14 }),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiCheck, { size: 14 }),
                       "Accept Edited"
                     ]
                   }
                 )
               ] })
-            ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "text-sm whitespace-pre-wrap text-gray-800", children: finalizedDescription }),
-              /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-end gap-2 mt-3", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+            ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_jsx_runtime4.Fragment, { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "text-sm whitespace-pre-wrap text-gray-800", children: finalizedDescription }),
+              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex justify-end gap-2 mt-3", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                   "button",
                   {
                     type: "button",
                     className: "inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded border border-gray-300 hover:bg-gray-100",
                     onClick: handleEdit,
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiEdit2, { size: 14 }),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiEdit2, { size: 14 }),
                       "Edit"
                     ]
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
+                /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
                   "button",
                   {
                     type: "button",
                     className: "inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded bg-green-600 text-white hover:bg-green-700",
                     onClick: handleAccept,
                     children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_fi2.FiCheck, { size: 14 }),
+                      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiCheck, { size: 14 }),
                       "Accept"
                     ]
                   }
@@ -2777,8 +3234,8 @@ function AiDescriptionChat({
         ] })
       }
     ),
-    hasStarted && !finalizedDescription && !isLoading && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex flex-col gap-2", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+    hasStarted && !finalizedDescription && !isLoading && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex flex-col gap-2", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
         "textarea",
         {
           ref: textareaRef,
@@ -2790,10 +3247,10 @@ function AiDescriptionChat({
           className: "w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex justify-between items-center", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "text-xs text-gray-500", children: "Ctrl/Cmd + Enter to send" }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "flex items-center gap-2", children: [
-          showFinalizeButton && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex justify-between items-center", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "text-xs text-gray-500", children: "Ctrl/Cmd + Enter to send" }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex items-center gap-2", children: [
+          showFinalizeButton && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
             "button",
             {
               type: "button",
@@ -2802,7 +3259,7 @@ function AiDescriptionChat({
               children: "Finalize Now"
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
             "button",
             {
               type: "button",
@@ -2842,7 +3299,18 @@ function detectBrowserName(userAgent) {
   if (ua.includes("firefox/")) return "Firefox";
   return "Unknown";
 }
-function buildCaptureContext(pageUrl) {
+function buildFullPageUrl(normalizedUrl) {
+  try {
+    const url = new URL(normalizedUrl, window.location.origin);
+    const { pathname, hash } = window.location;
+    const samePage = normalizePageUrl(pathname) === normalizePageUrl(url.pathname);
+    if (samePage && !containsUrlSecret(hash)) url.hash = hash;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+function buildCaptureContext(pageUrl, app) {
   if (typeof window === "undefined" || typeof navigator === "undefined") return null;
   const normalizedUrl = normalizePageUrl(pageUrl || window.location.pathname);
   let path = window.location.pathname;
@@ -2852,10 +3320,13 @@ function buildCaptureContext(pageUrl) {
     path = normalizedUrl;
   }
   const timezone = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone || null : null;
+  const identity = normalizeAppIdentity(app);
+  const url = buildFullPageUrl(normalizedUrl);
   return {
     captured_at: (/* @__PURE__ */ new Date()).toISOString(),
     route_label: deriveRouteLabelFromUrl(normalizedUrl),
     path,
+    ...url ? { url } : {},
     browser: {
       name: detectBrowserName(navigator.userAgent || ""),
       user_agent: navigator.userAgent || "unknown",
@@ -2867,7 +3338,9 @@ function buildCaptureContext(pageUrl) {
       height: window.innerHeight,
       pixel_ratio: window.devicePixelRatio || 1
     },
-    timezone
+    screen: { width: window.screen.width, height: window.screen.height },
+    timezone,
+    ...identity ? { app: identity } : {}
   };
 }
 
@@ -2966,7 +3439,9 @@ function formatAiFixPayloadForCopy(payload) {
     narrative,
     diagnostic_context: payload.context.capture_context ? {
       browser: payload.context.capture_context.browser.name,
+      url: payload.context.capture_context.url ?? null,
       viewport: payload.context.capture_context.viewport,
+      screen: payload.context.capture_context.screen ?? null,
       timezone: payload.context.capture_context.timezone
     } : null
   };
@@ -2980,7 +3455,7 @@ function formatAiFixPayloadForCopy(payload) {
 }
 
 // src/version.ts
-var DEVNOTES_VERSION = "0.6.19";
+var DEVNOTES_VERSION = "0.8.0";
 
 // src/internal/formState.ts
 function getInitialTaskStatus(existingStatus) {
@@ -2994,8 +3469,8 @@ function getInitialNarrativeTab() {
 }
 
 // src/DevNotesStoryStepsBuilder.tsx
-var import_fi3 = require("react-icons/fi");
-var import_jsx_runtime4 = require("react/jsx-runtime");
+var import_fi4 = require("react-icons/fi");
+var import_jsx_runtime5 = require("react/jsx-runtime");
 var stepCounter2 = 0;
 var makeStepId = () => `manual-${Date.now().toString(36)}-${stepCounter2 += 1}`;
 function DevNotesStoryStepsBuilder({
@@ -3026,31 +3501,31 @@ function DevNotesStoryStepsBuilder({
     ...steps,
     { id: makeStepId(), body: "", page_url: null, x_position: null, y_position: null, target_selector: null }
   ]);
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "space-y-4", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { "data-devnotes-ui": true, className: "space-y-4", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
       "div",
       {
         className: "flex items-start gap-3 rounded-2xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-900",
         role: "note",
         children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiInfo, { size: 16, className: "mt-0.5 shrink-0 text-violet-500", "aria-hidden": "true" }),
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "font-semibold", children: "User Story (Test Case)" }),
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "mt-0.5 text-violet-800", children: "Walk through the test case one step at a time. Add each step a user performs; reorder or remove as needed. Steps run in order from top to bottom." })
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiInfo, { size: 16, className: "mt-0.5 shrink-0 text-violet-500", "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "font-semibold", children: "User Story (Test Case)" }),
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-0.5 text-violet-800", children: "Walk through the test case one step at a time. Add each step a user performs; reorder or remove as needed. Steps run in order from top to bottom." })
           ] })
         ]
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("label", { className: floatingLabelClass2(isSuperscriptLabels), children: "Steps" }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("ol", { className: "space-y-2", "aria-label": "User story steps", children: [
-        steps.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("li", { className: "rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-sm text-slate-500", children: "No steps yet. Add the first step a user takes." }),
-        steps.map((step, index) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass2(isSuperscriptLabels), children: "Steps" }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("ol", { className: "space-y-2", "aria-label": "User story steps", children: [
+        steps.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("li", { className: "rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-sm text-slate-500", children: "No steps yet. Add the first step a user takes." }),
+        steps.map((step, index) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
           "li",
           {
             className: `flex items-start gap-2 rounded-xl border bg-white p-2.5 shadow-sm shadow-slate-900/5 ${showError && !step.body.trim() ? "border-rose-300" : "border-slate-200"}`,
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
                 "span",
                 {
                   className: "mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white",
@@ -3058,7 +3533,7 @@ function DevNotesStoryStepsBuilder({
                   children: index + 1
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
                 "input",
                 {
                   type: "text",
@@ -3069,8 +3544,8 @@ function DevNotesStoryStepsBuilder({
                   onChange: (e) => updateStep(step.id, e.target.value)
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "flex shrink-0 items-center gap-0.5", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex shrink-0 items-center gap-0.5", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
                   "button",
                   {
                     type: "button",
@@ -3078,10 +3553,10 @@ function DevNotesStoryStepsBuilder({
                     onClick: () => moveStep(step.id, "up"),
                     disabled: index === 0,
                     "aria-label": `Move step ${index + 1} up`,
-                    children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiArrowUp, { size: 14 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiArrowUp, { size: 14 })
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
                   "button",
                   {
                     type: "button",
@@ -3089,17 +3564,17 @@ function DevNotesStoryStepsBuilder({
                     onClick: () => moveStep(step.id, "down"),
                     disabled: index === steps.length - 1,
                     "aria-label": `Move step ${index + 1} down`,
-                    children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiArrowDown, { size: 14 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiArrowDown, { size: 14 })
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
                   "button",
                   {
                     type: "button",
                     className: "rounded-full p-1.5 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700",
                     onClick: () => removeStep(step.id),
                     "aria-label": `Remove step ${index + 1}`,
-                    children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiTrash2, { size: 14 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiTrash2, { size: 14 })
                   }
                 )
               ] })
@@ -3108,20 +3583,20 @@ function DevNotesStoryStepsBuilder({
           step.id
         ))
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "mt-3 flex flex-wrap items-center gap-2", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mt-3 flex flex-wrap items-center gap-2", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
           "button",
           {
             type: "button",
             className: "inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50",
             onClick: addStep,
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiPlus, { size: 14 }),
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiPlus, { size: 14 }),
               " Add step"
             ]
           }
         ),
-        canRecord && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+        canRecord && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
           "button",
           {
             type: "button",
@@ -3129,20 +3604,20 @@ function DevNotesStoryStepsBuilder({
             onClick: isRecording ? onStopRecording : onStartRecording,
             "aria-pressed": isRecording,
             children: [
-              isRecording ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiSquare, { size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_fi3.FiVideo, { size: 14 }),
+              isRecording ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiSquare, { size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiVideo, { size: 14 }),
               isRecording ? "Stop recording" : "Record steps by interacting with the app"
             ]
           }
         )
       ] }),
-      isRecording && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "mt-2 text-xs font-medium text-violet-700", children: "Recording\u2026 interact with the app and your actions will be appended as steps below." }),
-      showError && steps.filter((s) => s.body.trim()).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "mt-3 text-xs font-medium text-rose-600", children: "Add at least one step before saving." })
+      isRecording && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-2 text-xs font-medium text-violet-700", children: "Recording\u2026 interact with the app and your actions will be appended as steps below." }),
+      showError && steps.filter((s) => s.body.trim()).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-3 text-xs font-medium text-rose-600", children: "Add at least one step before saving." })
     ] })
   ] });
 }
 
 // src/DevNotesForm.tsx
-var import_jsx_runtime5 = require("react/jsx-runtime");
+var import_jsx_runtime6 = require("react/jsx-runtime");
 var COMPACT_BEHAVIOR_HEIGHT = 56;
 var EXPANDED_BEHAVIOR_MIN_HEIGHT = 92;
 var FIELD_SURFACE_CLASS = "rounded-2xl border border-slate-200 bg-white/95 shadow-sm shadow-slate-900/5 transition-colors focus-within:border-slate-400 focus-within:ring-1 focus-within:ring-slate-200";
@@ -3161,13 +3636,13 @@ function SearchableSingleSelect({
   wrapperClassName = "",
   minInputWidthClassName = "min-w-[120px]"
 }) {
-  const [searchTerm, setSearchTerm] = (0, import_react5.useState)("");
-  const [showDropdown, setShowDropdown] = (0, import_react5.useState)(false);
-  const selectedOption = (0, import_react5.useMemo)(
+  const [searchTerm, setSearchTerm] = (0, import_react6.useState)("");
+  const [showDropdown, setShowDropdown] = (0, import_react6.useState)(false);
+  const selectedOption = (0, import_react6.useMemo)(
     () => options.find((option) => option.id === value) || null,
     [options, value]
   );
-  const filteredOptions = (0, import_react5.useMemo)(() => {
+  const filteredOptions = (0, import_react6.useMemo)(() => {
     const normalized = searchTerm.trim().toLowerCase();
     return options.filter((option) => option.label.toLowerCase().includes(normalized));
   }, [options, searchTerm]);
@@ -3176,20 +3651,20 @@ function SearchableSingleSelect({
     setSearchTerm("");
     setShowDropdown(false);
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: `${isSuperscript ? "relative" : ""} ${wrapperClassName}`.trim(), children: [
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `${isSuperscript ? "relative" : ""} ${wrapperClassName}`.trim(), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
       "label",
       {
         className: isSuperscript ? floatingLabelClass(true) : floatingLabelClass(false),
         children: label
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
-        selectedOption && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "relative", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
+        selectedOption && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700", children: [
           selectedOption.label,
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "button",
             {
               type: "button",
@@ -3203,7 +3678,7 @@ function SearchableSingleSelect({
             }
           )
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           "input",
           {
             type: "text",
@@ -3227,18 +3702,18 @@ function SearchableSingleSelect({
           }
         )
       ] }),
-      showDropdown && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[240px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: filteredOptions.length > 0 ? filteredOptions.map((option) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+      showDropdown && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[240px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: filteredOptions.length > 0 ? filteredOptions.map((option) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
         "div",
         {
           className: `flex items-center justify-between px-3 py-2.5 cursor-pointer transition hover:bg-slate-50 ${option.id === value ? "bg-slate-50" : ""}`,
           onMouseDown: () => handleSelect(option.id),
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-sm text-slate-700", children: option.label }),
-            option.id === value && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiCheck, { size: 14, className: "text-slate-500" })
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-sm text-slate-700", children: option.label }),
+            option.id === value && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCheck, { size: 14, className: "text-slate-500" })
           ]
         },
         option.id
-      )) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-sm text-slate-500", children: "No matches" }) }) })
+      )) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-sm text-slate-500", children: "No matches" }) }) })
     ] })
   ] });
 }
@@ -3276,7 +3751,10 @@ function DevNotesForm({
     recordedSteps,
     startUserStoryRecording,
     stopUserStoryRecording,
-    createUserStory
+    createUserStory,
+    adapter,
+    capabilities,
+    app
   } = useDevNotes();
   const isAdmin = role === "admin" || role === "contributor";
   const getFirstName = (value) => {
@@ -3290,7 +3768,7 @@ function DevNotesForm({
     const firstToken = trimmed.split(/\s+/)[0];
     return firstToken || "\u2014";
   };
-  const availableCollaborators = (0, import_react5.useMemo)(() => {
+  const availableCollaborators = (0, import_react6.useMemo)(() => {
     const map = /* @__PURE__ */ new Map();
     collaborators.forEach((c) => {
       if (c.id) {
@@ -3310,8 +3788,8 @@ function DevNotesForm({
     });
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [collaborators, userProfiles]);
-  const [selectedTypes, setSelectedTypes] = (0, import_react5.useState)(existingReport?.types || []);
-  (0, import_react5.useEffect)(() => {
+  const [selectedTypes, setSelectedTypes] = (0, import_react6.useState)(existingReport?.types || []);
+  (0, import_react6.useEffect)(() => {
     if (existingReport || selectedTypes.length > 0) return;
     if (taskTypes.length === 0) return;
     const bugType = taskTypes.find((t) => t.name.toLowerCase() === "bug");
@@ -3320,9 +3798,9 @@ function DevNotesForm({
   const selectedTypeName = selectedTypes.length === 1 ? taskTypes.find((t) => t.id === selectedTypes[0])?.name ?? "" : "";
   const isUserStorySelected = selectedTypeName.trim().toLowerCase() === USER_STORY_TYPE_NAME.toLowerCase();
   const useStoryBuilder = isUserStorySelected && !existingReport;
-  const [storySteps, setStorySteps] = (0, import_react5.useState)([]);
-  const importedRecordedIdsRef = (0, import_react5.useRef)(/* @__PURE__ */ new Set());
-  (0, import_react5.useEffect)(() => {
+  const [storySteps, setStorySteps] = (0, import_react6.useState)([]);
+  const importedRecordedIdsRef = (0, import_react6.useRef)(/* @__PURE__ */ new Set());
+  (0, import_react6.useEffect)(() => {
     if (!useStoryBuilder || recordedSteps.length === 0) return;
     const fresh = recordedSteps.filter((s) => !importedRecordedIdsRef.current.has(s.id));
     if (fresh.length === 0) return;
@@ -3339,69 +3817,134 @@ function DevNotesForm({
       }))
     ]);
   }, [recordedSteps, useStoryBuilder]);
-  const [severity, setSeverity] = (0, import_react5.useState)(
+  const [severity, setSeverity] = (0, import_react6.useState)(
     existingReport?.severity || "Medium"
   );
-  const [title, setTitle] = (0, import_react5.useState)(existingReport?.title || "");
-  const [description, setDescription] = (0, import_react5.useState)(existingReport?.description || "");
-  const [expectedBehavior, setExpectedBehavior] = (0, import_react5.useState)(
+  const [title, setTitle] = (0, import_react6.useState)(existingReport?.title || "");
+  const [description, setDescription] = (0, import_react6.useState)(existingReport?.description || "");
+  const [expectedBehavior, setExpectedBehavior] = (0, import_react6.useState)(
     existingReport?.expected_behavior || ""
   );
-  const [actualBehavior, setActualBehavior] = (0, import_react5.useState)(existingReport?.actual_behavior || "");
-  const [status, setStatus] = (0, import_react5.useState)(
+  const [actualBehavior, setActualBehavior] = (0, import_react6.useState)(existingReport?.actual_behavior || "");
+  const [status, setStatus] = (0, import_react6.useState)(
     getInitialTaskStatus(existingReport?.status)
   );
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     setStatus(getInitialTaskStatus(existingReport?.status));
   }, [existingReport?.id, existingReport?.status]);
-  const [assignedTo, setAssignedTo] = (0, import_react5.useState)(existingReport?.assigned_to || null);
-  const [resolvedBy, setResolvedBy] = (0, import_react5.useState)(existingReport?.resolved_by || null);
-  const [aiReady, setAiReady] = (0, import_react5.useState)(existingReport?.ai_ready || false);
-  const [aiDescription, setAiDescription] = (0, import_react5.useState)(
+  const [assignedTo, setAssignedTo] = (0, import_react6.useState)(existingReport?.assigned_to || null);
+  const [resolvedBy, setResolvedBy] = (0, import_react6.useState)(existingReport?.resolved_by || null);
+  const [aiReady, setAiReady] = (0, import_react6.useState)(existingReport?.ai_ready || false);
+  const [aiDescription, setAiDescription] = (0, import_react6.useState)(
     existingReport?.ai_description || null
   );
-  const [reportPageUrl, setReportPageUrl] = (0, import_react5.useState)(existingReport?.page_url || pageUrl);
-  const defaultTaskListId = (0, import_react5.useMemo)(() => {
+  const [reportPageUrl, setReportPageUrl] = (0, import_react6.useState)(
+    () => normalizePageUrl(existingReport?.page_url || pageUrl)
+  );
+  const defaultTaskListId = (0, import_react6.useMemo)(() => {
     const defaultList = taskLists.find((list) => list.is_default);
     return defaultList?.id || taskLists[0]?.id || "";
   }, [taskLists]);
-  const [taskListId, setTaskListId] = (0, import_react5.useState)(existingReport?.task_list_id || defaultTaskListId);
-  const [newTypeName, setNewTypeName] = (0, import_react5.useState)("");
-  const [showTypeDropdown, setShowTypeDropdown] = (0, import_react5.useState)(false);
-  const [pendingTypeName, setPendingTypeName] = (0, import_react5.useState)(null);
-  const typeInputRef = (0, import_react5.useRef)(null);
-  const [showCopied, setShowCopied] = (0, import_react5.useState)(false);
-  const copyTimeoutRef = (0, import_react5.useRef)(null);
-  const [showLinkCopied, setShowLinkCopied] = (0, import_react5.useState)(false);
-  const linkCopyTimeoutRef = (0, import_react5.useRef)(null);
-  const [showAiPayloadCopied, setShowAiPayloadCopied] = (0, import_react5.useState)(false);
-  const aiPayloadCopyTimeoutRef = (0, import_react5.useRef)(null);
-  const [taskListSearchTerm, setTaskListSearchTerm] = (0, import_react5.useState)("");
-  const [showTaskListDropdown, setShowTaskListDropdown] = (0, import_react5.useState)(false);
-  const [pendingTaskListName, setPendingTaskListName] = (0, import_react5.useState)(null);
-  const taskListInputRef = (0, import_react5.useRef)(null);
-  const descriptionRef = (0, import_react5.useRef)(null);
-  const expectedBehaviorRef = (0, import_react5.useRef)(null);
-  const actualBehaviorRef = (0, import_react5.useRef)(null);
-  const [descriptionHeight, setDescriptionHeight] = (0, import_react5.useState)("120px");
-  const [expectedBehaviorHeight, setExpectedBehaviorHeight] = (0, import_react5.useState)(
+  const [taskListId, setTaskListId] = (0, import_react6.useState)(existingReport?.task_list_id || defaultTaskListId);
+  const [newTypeName, setNewTypeName] = (0, import_react6.useState)("");
+  const [showTypeDropdown, setShowTypeDropdown] = (0, import_react6.useState)(false);
+  const [pendingTypeName, setPendingTypeName] = (0, import_react6.useState)(null);
+  const typeInputRef = (0, import_react6.useRef)(null);
+  const [showCopied, setShowCopied] = (0, import_react6.useState)(false);
+  const copyTimeoutRef = (0, import_react6.useRef)(null);
+  const [showLinkCopied, setShowLinkCopied] = (0, import_react6.useState)(false);
+  const linkCopyTimeoutRef = (0, import_react6.useRef)(null);
+  const [showAiPayloadCopied, setShowAiPayloadCopied] = (0, import_react6.useState)(false);
+  const aiPayloadCopyTimeoutRef = (0, import_react6.useRef)(null);
+  const [taskListSearchTerm, setTaskListSearchTerm] = (0, import_react6.useState)("");
+  const [showTaskListDropdown, setShowTaskListDropdown] = (0, import_react6.useState)(false);
+  const [pendingTaskListName, setPendingTaskListName] = (0, import_react6.useState)(null);
+  const taskListInputRef = (0, import_react6.useRef)(null);
+  const descriptionRef = (0, import_react6.useRef)(null);
+  const expectedBehaviorRef = (0, import_react6.useRef)(null);
+  const actualBehaviorRef = (0, import_react6.useRef)(null);
+  const [descriptionHeight, setDescriptionHeight] = (0, import_react6.useState)("120px");
+  const [expectedBehaviorHeight, setExpectedBehaviorHeight] = (0, import_react6.useState)(
     `${expectedBehavior.trim() ? EXPANDED_BEHAVIOR_MIN_HEIGHT : COMPACT_BEHAVIOR_HEIGHT}px`
   );
-  const [actualBehaviorHeight, setActualBehaviorHeight] = (0, import_react5.useState)(
+  const [actualBehaviorHeight, setActualBehaviorHeight] = (0, import_react6.useState)(
     `${actualBehavior.trim() ? EXPANDED_BEHAVIOR_MIN_HEIGHT : COMPACT_BEHAVIOR_HEIGHT}px`
   );
-  const [showAiChat, setShowAiChat] = (0, import_react5.useState)(false);
-  const [aiUnavailable, setAiUnavailable] = (0, import_react5.useState)(false);
-  const [submitError, setSubmitError] = (0, import_react5.useState)(null);
-  const [isSaving, setIsSaving] = (0, import_react5.useState)(false);
-  const [activeNarrativeTab, setActiveNarrativeTab] = (0, import_react5.useState)(
+  const [showAiChat, setShowAiChat] = (0, import_react6.useState)(false);
+  const [aiUnavailable, setAiUnavailable] = (0, import_react6.useState)(false);
+  const [submitError, setSubmitError] = (0, import_react6.useState)(null);
+  const [isSaving, setIsSaving] = (0, import_react6.useState)(false);
+  const [activeNarrativeTab, setActiveNarrativeTab] = (0, import_react6.useState)(
     getInitialNarrativeTab()
   );
-  const [submitAttempted, setSubmitAttempted] = (0, import_react5.useState)(false);
-  const [pendingDestructiveAction, setPendingDestructiveAction] = (0, import_react5.useState)(null);
-  const capturedContext = (0, import_react5.useMemo)(
-    () => existingReport?.capture_context || buildCaptureContext(reportPageUrl),
-    [existingReport?.capture_context, reportPageUrl]
+  const [submitAttempted, setSubmitAttempted] = (0, import_react6.useState)(false);
+  const [pendingDestructiveAction, setPendingDestructiveAction] = (0, import_react6.useState)(null);
+  const [attachments, setAttachments] = (0, import_react6.useState)(
+    existingReport?.attachments || []
+  );
+  const [captureBusy, setCaptureBusy] = (0, import_react6.useState)(
+    null
+  );
+  const [recorder, setRecorder] = (0, import_react6.useState)(null);
+  const [captureError, setCaptureError] = (0, import_react6.useState)(null);
+  const proofCaptureEnabled = !!capabilities?.attachments && typeof adapter.uploadAttachment === "function" && isProofCaptureSupported();
+  const uploadProof = async (blob, filename) => {
+    if (typeof adapter.uploadAttachment !== "function") return;
+    setCaptureBusy("upload");
+    setCaptureError(null);
+    try {
+      const stored = await adapter.uploadAttachment(blob, filename, {
+        pageUrl: normalizePageUrl(reportPageUrl),
+        taskId: existingReport?.id
+      });
+      setAttachments((prev) => [...prev, stored]);
+    } catch (err) {
+      setCaptureError(err?.message || "Failed to upload proof.");
+    } finally {
+      setCaptureBusy(null);
+    }
+  };
+  const handleScreenshot = async () => {
+    setCaptureError(null);
+    setCaptureBusy("screenshot");
+    try {
+      const shot = await captureScreenshot();
+      await uploadProof(shot.blob, shot.filename);
+    } catch (err) {
+      if (err?.name !== "NotAllowedError" && err?.name !== "AbortError") {
+        setCaptureError(err?.message || "Screenshot failed.");
+      }
+      setCaptureBusy(null);
+    }
+  };
+  const handleToggleRecording = async () => {
+    setCaptureError(null);
+    if (recorder) {
+      const rec = recorder;
+      setRecorder(null);
+      try {
+        const result = await rec.stop();
+        await uploadProof(result.blob, result.filename);
+      } catch (err) {
+        setCaptureError(err?.message || "Recording failed.");
+      }
+      return;
+    }
+    try {
+      const rec = await startRecording();
+      setRecorder(rec);
+    } catch (err) {
+      if (err?.name !== "NotAllowedError" && err?.name !== "AbortError") {
+        setCaptureError(err?.message || "Could not start recording.");
+      }
+    }
+  };
+  const removeAttachment = (url) => {
+    setAttachments((prev) => prev.filter((a) => a.url !== url));
+  };
+  const capturedContext = (0, import_react6.useMemo)(
+    () => existingReport?.capture_context || buildCaptureContext(reportPageUrl, app),
+    [existingReport?.capture_context, reportPageUrl, app]
   );
   const isSuperscriptLabels = true;
   const severityOptions = [
@@ -3411,11 +3954,11 @@ function DevNotesForm({
     { id: "Low", label: "Low" }
   ];
   const statusIcons = {
-    Open: { icon: import_fi4.FiAlertCircle, colorClass: "bg-red-100 text-red-800" },
-    "In Progress": { icon: import_fi4.FiLoader, colorClass: "bg-blue-100 text-blue-800" },
-    "Needs Review": { icon: import_fi4.FiEye, colorClass: "bg-purple-100 text-purple-800" },
-    Resolved: { icon: import_fi4.FiCheckCircle, colorClass: "bg-green-100 text-green-800" },
-    Closed: { icon: import_fi4.FiArchive, colorClass: "bg-gray-100 text-gray-800" }
+    Open: { icon: import_fi5.FiAlertCircle, colorClass: "bg-red-100 text-red-800" },
+    "In Progress": { icon: import_fi5.FiLoader, colorClass: "bg-blue-100 text-blue-800" },
+    "Needs Review": { icon: import_fi5.FiEye, colorClass: "bg-purple-100 text-purple-800" },
+    Resolved: { icon: import_fi5.FiCheckCircle, colorClass: "bg-green-100 text-green-800" },
+    Closed: { icon: import_fi5.FiArchive, colorClass: "bg-gray-100 text-gray-800" }
   };
   const statusOptions = [
     { id: "Open", label: "Open" },
@@ -3424,7 +3967,7 @@ function DevNotesForm({
     { id: "Resolved", label: "Resolved" },
     { id: "Closed", label: "Closed" }
   ];
-  const collaboratorOptions = (0, import_react5.useMemo)(
+  const collaboratorOptions = (0, import_react6.useMemo)(
     () => availableCollaborators.map((c) => ({
       id: c.id,
       label: c.label
@@ -3480,39 +4023,39 @@ function DevNotesForm({
   const composePageUrlWithTab = (value) => {
     return normalizePageUrl(value || "");
   };
-  const forgeTaskUrl = (0, import_react5.useMemo)(() => {
+  const forgeTaskUrl = (0, import_react6.useMemo)(() => {
     if (!existingReport?.id) return null;
     const baseUrl = appLinkStatus?.projectDiscovery?.baseUrl?.trim();
     if (!baseUrl) return null;
     return `${baseUrl.replace(/\/+$/, "")}/tasks/${encodeURIComponent(existingReport.id)}`;
   }, [appLinkStatus?.projectDiscovery?.baseUrl, existingReport?.id]);
-  (0, import_react5.useEffect)(() => {
-    setReportPageUrl(existingReport?.page_url || pageUrl);
+  (0, import_react6.useEffect)(() => {
+    setReportPageUrl(normalizePageUrl(existingReport?.page_url || pageUrl));
   }, [existingReport?.page_url, pageUrl]);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     if (!existingReport?.task_list_id && defaultTaskListId && !taskListId) {
       setTaskListId(defaultTaskListId);
     }
   }, [defaultTaskListId, existingReport?.task_list_id, taskListId]);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     return () => {
       if (copyTimeoutRef.current) window.clearTimeout(copyTimeoutRef.current);
       if (linkCopyTimeoutRef.current) window.clearTimeout(linkCopyTimeoutRef.current);
       if (aiPayloadCopyTimeoutRef.current) window.clearTimeout(aiPayloadCopyTimeoutRef.current);
     };
   }, []);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     if ((status === "Closed" || status === "Resolved") && !resolvedBy && user?.id) {
       setResolvedBy(user.id);
     }
   }, [status, resolvedBy, user?.id]);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     resizeDescriptionField();
   }, [description]);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     resizeBehaviorField(expectedBehaviorRef.current, expectedBehavior, setExpectedBehaviorHeight);
   }, [expectedBehavior]);
-  (0, import_react5.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     resizeBehaviorField(actualBehaviorRef.current, actualBehavior, setActualBehaviorHeight);
   }, [actualBehavior]);
   const availableTypes = taskTypes.filter((type) => !selectedTypes.includes(type.id));
@@ -3699,7 +4242,8 @@ function DevNotesForm({
       resolved_by: resolvedBy,
       approved: existingReport?.approved || false,
       ai_ready: overrides?.aiReady ?? aiReady,
-      ai_description: overrides?.aiDescription ?? aiDescription
+      ai_description: overrides?.aiDescription ?? aiDescription,
+      attachments: attachments.length ? attachments : null
     };
     let result = null;
     setSubmitError(null);
@@ -3861,10 +4405,10 @@ function DevNotesForm({
       setPendingTaskListName(trimmedValue);
     }
   };
-  const StatusIcon = statusIcons[statusValue]?.icon || import_fi4.FiAlertCircle;
+  const StatusIcon = statusIcons[statusValue]?.icon || import_fi5.FiAlertCircle;
   const statusColorClass = statusIcons[statusValue]?.colorClass || "bg-red-100 text-red-800";
-  const renderStatusSaveActions = (position) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex items-end gap-2", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+  const renderStatusSaveActions = (position) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex items-end gap-2", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
       SearchableSingleSelect,
       {
         label: "Status",
@@ -3877,7 +4421,7 @@ function DevNotesForm({
         minInputWidthClassName: "min-w-[84px]"
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
       "button",
       {
         type: "button",
@@ -3886,12 +4430,12 @@ function DevNotesForm({
         disabled: submitDisabled || isSaving,
         "aria-label": existingReport ? "Update" : "Save",
         title: submitTitle,
-        children: loading || isSaving ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiSave, { size: 16 })
+        children: loading || isSaving ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiSave, { size: 16 })
       }
     )
   ] });
   const saveErrorMessage = submitError || bugReportingError;
-  const renderSaveError = () => saveErrorMessage ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+  const renderSaveError = () => saveErrorMessage ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
     "p",
     {
       role: "alert",
@@ -3899,27 +4443,27 @@ function DevNotesForm({
       children: saveErrorMessage
     }
   ) : null;
-  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative mx-auto w-full min-w-[320px] max-w-[1040px] rounded-3xl border border-slate-200 bg-gradient-to-b from-white via-slate-50/90 to-slate-100 p-4 shadow-[0_24px_90px_rgba(15,23,42,0.14)] md:p-6", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mb-5 flex items-start justify-between gap-4", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "space-y-2", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-wrap items-center gap-2", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-base font-semibold text-slate-900 md:text-lg", children: existingReport ? "Edit Task" : "Create Task" }),
-          existingReport && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { "data-devnotes-ui": true, className: "relative mx-auto w-full min-w-[320px] max-w-[1040px] rounded-3xl border border-slate-200 bg-gradient-to-b from-white via-slate-50/90 to-slate-100 p-4 shadow-[0_24px_90px_rgba(15,23,42,0.14)] md:p-6", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "mb-5 flex items-start justify-between gap-4", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "space-y-2", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-wrap items-center gap-2", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-base font-semibold text-slate-900 md:text-lg", children: existingReport ? "Edit Task" : "Create Task" }),
+          existingReport && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
             "span",
             {
               className: `inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${statusColorClass}`,
               children: [
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(StatusIcon, { size: 12 }),
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(StatusIcon, { size: 12 }),
                 status
               ]
             }
           )
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "max-w-2xl text-sm text-slate-500", children: existingReport ? "Review the report with clearer field grouping, comments, and workflow controls." : "Capture the issue with a clear title, narrative, and workflow context." })
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "max-w-2xl text-sm text-slate-500", children: existingReport ? "Review the report with clearer field grouping, comments, and workflow controls." : "Capture the issue with a clear title, narrative, and workflow context." })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-col items-end gap-2 sm:flex-row sm:items-center", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-col items-end gap-2 sm:flex-row sm:items-center", children: [
         renderStatusSaveActions("header"),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           "button",
           {
             type: "button",
@@ -3927,24 +4471,24 @@ function DevNotesForm({
             onClick: onCancel,
             "aria-label": "Cancel",
             title: "Cancel",
-            children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiX, { size: 16 })
+            children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiX, { size: 16 })
           }
         )
       ] })
     ] }),
-    existingReport && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-wrap items-center gap-2 text-xs text-slate-600", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiClock, { size: 12, className: "text-slate-400" }),
+    existingReport && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-wrap items-center gap-2 text-xs text-slate-600", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiClock, { size: 12, className: "text-slate-400" }),
           "Created by",
           " ",
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "font-medium text-slate-700", children: getFirstName(
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "font-medium text-slate-700", children: getFirstName(
             existingReport.creator?.full_name || existingReport.creator?.email || "Unknown"
           ) }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-slate-400", children: "on" }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-slate-700", children: formatCreatedDate(existingReport.created_at) })
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-slate-400", children: "on" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-slate-700", children: formatCreatedDate(existingReport.created_at) })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
           "button",
           {
             type: "button",
@@ -3952,12 +4496,12 @@ function DevNotesForm({
             onClick: handleCopyTaskId,
             title: "Copy task ID",
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiCopy, { size: 11, className: "text-slate-400" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCopy, { size: 11, className: "text-slate-400" }),
               existingReport.id
             ]
           }
         ),
-        forgeTaskUrl && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+        forgeTaskUrl && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
           "a",
           {
             href: forgeTaskUrl,
@@ -3966,12 +4510,12 @@ function DevNotesForm({
             className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700 transition hover:border-slate-300 hover:bg-slate-100",
             title: "Open task in Forge",
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiExternalLink, { size: 12, className: "text-slate-400" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiExternalLink, { size: 12, className: "text-slate-400" }),
               "Open in Forge"
             ]
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
           "button",
           {
             type: "button",
@@ -3979,12 +4523,12 @@ function DevNotesForm({
             onClick: handleCopyLink,
             title: "Copy shareable link",
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiLink2, { size: 12, className: "text-slate-400" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiLink2, { size: 12, className: "text-slate-400" }),
               "Copy Link"
             ]
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
           "button",
           {
             type: "button",
@@ -3992,24 +4536,24 @@ function DevNotesForm({
             onClick: handleCopyAiPayload,
             title: "Copy AI fix payload",
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiCopy, { size: 12, className: "text-slate-400" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCopy, { size: 12, className: "text-slate-400" }),
               "Copy AI Payload"
             ]
           }
         )
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative mt-2 min-h-4", children: [
-        (showCopied || showLinkCopied) && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "absolute left-0 top-0 text-xs font-medium text-slate-500 animate-devnotes-fade-up pointer-events-none", children: showLinkCopied ? "Link copied!" : "Copied!" }),
-        showAiPayloadCopied && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "absolute left-0 top-0 text-xs font-medium text-slate-500 animate-devnotes-fade-up pointer-events-none", children: "AI payload copied!" })
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "relative mt-2 min-h-4", children: [
+        (showCopied || showLinkCopied) && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "absolute left-0 top-0 text-xs font-medium text-slate-500 animate-devnotes-fade-up pointer-events-none", children: showLinkCopied ? "Link copied!" : "Copied!" }),
+        showAiPayloadCopied && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "absolute left-0 top-0 text-xs font-medium text-slate-500 animate-devnotes-fade-up pointer-events-none", children: "AI payload copied!" })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "space-y-5", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("label", { className: floatingLabelClass(isSuperscriptLabels), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "space-y-5", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("label", { className: floatingLabelClass(isSuperscriptLabels), children: [
           "Title ",
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-rose-500", children: "*" })
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-rose-500", children: "*" })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           "input",
           {
             type: "text",
@@ -4020,7 +4564,7 @@ function DevNotesForm({
           }
         )
       ] }) }),
-      useStoryBuilder ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+      useStoryBuilder ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
         DevNotesStoryStepsBuilder,
         {
           steps: storySteps,
@@ -4035,10 +4579,10 @@ function DevNotesForm({
           floatingLabelClass,
           showError: submitAttempted
         }
-      ) : /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "mb-4", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white p-1 shadow-sm shadow-slate-900/5", children: narrativeTabs.map((tab) => {
+      ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "mb-4", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white p-1 shadow-sm shadow-slate-900/5", children: narrativeTabs.map((tab) => {
           const isActive = activeNarrativeTab === tab.id;
-          return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          return /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "button",
             {
               type: "button",
@@ -4050,9 +4594,9 @@ function DevNotesForm({
             tab.id
           );
         }) }) }),
-        activeNarrativeTab === "description" ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "space-y-4", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Description" }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        activeNarrativeTab === "description" ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "space-y-4", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Description" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "textarea",
             {
               ref: descriptionRef,
@@ -4065,10 +4609,10 @@ function DevNotesForm({
               style: { minHeight: "120px", height: descriptionHeight }
             }
           )
-        ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "space-y-4", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Expected Behavior" }),
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "space-y-4", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Expected Behavior" }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
               "textarea",
               {
                 ref: expectedBehaviorRef,
@@ -4089,9 +4633,9 @@ function DevNotesForm({
               }
             )
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Actual Behavior" }),
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Actual Behavior" }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
               "textarea",
               {
                 ref: actualBehaviorRef,
@@ -4113,15 +4657,15 @@ function DevNotesForm({
             )
           ] })
         ] }) }),
-        submitAttempted && !hasNarrative && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-3 text-xs font-medium text-rose-600", children: "Add a description, expected behavior, or actual behavior." })
+        submitAttempted && !hasNarrative && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "mt-3 text-xs font-medium text-rose-600", children: "Add a description, expected behavior, or actual behavior." })
       ] }),
-      showAiChat && aiProvider && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+      showAiChat && aiProvider && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
         AiDescriptionChat,
         {
           initialDescription: aiSeedDescription,
           context: {
             title,
-            page_url: reportPageUrl,
+            page_url: normalizePageUrl(reportPageUrl),
             route_label: capturedContext?.route_label || deriveRouteLabelFromUrl(reportPageUrl),
             severity,
             types: selectedTypes,
@@ -4155,10 +4699,10 @@ function DevNotesForm({
           onCancel: () => setShowAiChat(false)
         }
       ),
-      aiDescription && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("section", { className: "rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 shadow-sm shadow-emerald-900/5", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex items-center justify-between gap-3", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-700", children: "AI-Reviewed Description" }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+      aiDescription && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("section", { className: "rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 shadow-sm shadow-emerald-900/5", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex items-center justify-between gap-3", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-700", children: "AI-Reviewed Description" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "button",
             {
               type: "button",
@@ -4171,34 +4715,34 @@ function DevNotesForm({
             }
           )
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-800", children: aiDescription }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "mt-3 flex items-center justify-end", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-800", children: aiDescription }),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "mt-3 flex items-center justify-end", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
           "button",
           {
             type: "button",
             className: "inline-flex items-center gap-1 rounded-full border border-violet-200 bg-white px-3 py-1.5 text-xs font-medium text-violet-700 transition hover:border-violet-300 hover:bg-violet-50",
             onClick: handleCopyAiPayload,
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiCopy, { size: 12 }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCopy, { size: 12 }),
               "Copy AI Fix Payload"
             ]
           }
         ) }),
-        showAiPayloadCopied && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "mt-2 text-right text-xs font-medium text-violet-700", children: "AI payload copied!" })
+        showAiPayloadCopied && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "mt-2 text-right text-xs font-medium text-violet-700", children: "AI payload copied!" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("section", { className: SECTION_CARD_CLASS, children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Type" }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
-              selectedTypes.map((typeId) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("section", { className: SECTION_CARD_CLASS, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Type" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "relative", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
+              selectedTypes.map((typeId) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
                 "span",
                 {
                   className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700",
                   children: [
                     getTypeName(typeId),
-                    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                       "button",
                       {
                         type: "button",
@@ -4211,7 +4755,7 @@ function DevNotesForm({
                 },
                 typeId
               )),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                 "input",
                 {
                   ref: typeInputRef,
@@ -4230,24 +4774,24 @@ function DevNotesForm({
                 }
               )
             ] }),
-            showTypeDropdown && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: [
+            showTypeDropdown && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: [
               availableTypes.filter(
                 (type) => type.name.toLowerCase().includes(newTypeName.toLowerCase())
-              ).map((type) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+              ).map((type) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
                 "div",
                 {
                   className: "flex items-center justify-between px-3 py-2.5 cursor-pointer transition hover:bg-slate-50",
                   onMouseDown: () => handleTypeSelect(type.id),
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "text-sm text-slate-700", children: type.name }),
-                    !type.is_default && !isCanonicalUserStoryType(type) && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-sm text-slate-700", children: type.name }),
+                    !type.is_default && !isCanonicalUserStoryType(type) && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                       "button",
                       {
                         type: "button",
                         className: "rounded-full p-1 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700",
                         "aria-label": "Delete type",
                         onMouseDown: (e) => handleDeleteType(type.id, e),
-                        children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiTrash2, { size: 12 })
+                        children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiTrash2, { size: 12 })
                       }
                     )
                   ]
@@ -4256,7 +4800,7 @@ function DevNotesForm({
               )),
               newTypeName.trim() && !taskTypes.some(
                 (t) => t.name.toLowerCase() === newTypeName.trim().toLowerCase()
-              ) && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+              ) && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
                 "div",
                 {
                   className: "cursor-pointer border-t border-slate-100 bg-slate-50 px-3 py-2.5 text-sm text-violet-700 transition hover:bg-violet-50",
@@ -4268,16 +4812,16 @@ function DevNotesForm({
                   ]
                 }
               ),
-              availableTypes.length === 0 && !newTypeName.trim() && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "px-3 py-2.5 text-sm text-slate-500", children: "No more types available" })
+              availableTypes.length === 0 && !newTypeName.trim() && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "px-3 py-2.5 text-sm text-slate-500", children: "No more types available" })
             ] }),
-            pendingTypeName && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "absolute left-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-amber-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-col gap-3", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("p", { className: "text-xs font-medium text-slate-700", children: [
+            pendingTypeName && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "absolute left-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-amber-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-col gap-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("p", { className: "text-xs font-medium text-slate-700", children: [
                 'Add "',
                 pendingTypeName,
                 '"? Press Shift+Enter or approve.'
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex justify-end gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex justify-end gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "button",
                   {
                     type: "button",
@@ -4286,7 +4830,7 @@ function DevNotesForm({
                     children: "Cancel"
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "button",
                   {
                     type: "button",
@@ -4299,7 +4843,7 @@ function DevNotesForm({
             ] }) })
           ] })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           SearchableSingleSelect,
           {
             label: "Severity",
@@ -4313,7 +4857,7 @@ function DevNotesForm({
             isSuperscript: isSuperscriptLabels
           }
         ),
-        isAdmin && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: isSuperscriptLabels ? "relative" : "", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "space-y-3", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+        isAdmin && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: isSuperscriptLabels ? "relative" : "", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "space-y-3", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           SearchableSingleSelect,
           {
             label: "Assignee",
@@ -4324,14 +4868,14 @@ function DevNotesForm({
             isSuperscript: isSuperscriptLabels
           }
         ) }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Task List" }),
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
-              taskListId && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: isSuperscriptLabels ? "relative" : "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Task List" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "relative", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `${FIELD_SURFACE_CLASS} flex flex-wrap items-center gap-1.5 px-3 py-2`, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiSearch, { size: 14, className: "shrink-0 text-slate-400" }),
+              taskListId && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700", children: [
                 getTaskListName(taskListId),
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "button",
                   {
                     type: "button",
@@ -4341,7 +4885,7 @@ function DevNotesForm({
                   }
                 )
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                 "input",
                 {
                   ref: taskListInputRef,
@@ -4360,30 +4904,30 @@ function DevNotesForm({
                 }
               )
             ] }),
-            showTaskListDropdown && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: [
+            showTaskListDropdown && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "absolute left-0 right-0 top-[calc(100%+6px)] z-20 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10", children: [
               taskLists.filter(
                 (list) => list.name.toLowerCase().includes(taskListSearchTerm.toLowerCase())
-              ).map((list) => /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+              ).map((list) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
                 "div",
                 {
                   className: `flex items-center justify-between px-3 py-2.5 cursor-pointer transition hover:bg-slate-50 ${list.id === taskListId ? "bg-slate-50" : ""}`,
                   onMouseDown: () => handleTaskListSelect(list.id),
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                       "span",
                       {
                         className: `text-sm text-slate-700 ${list.id === taskListId ? "font-medium" : ""}`,
                         children: list.name
                       }
                     ),
-                    list.is_default && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500", children: "Default" })
+                    list.is_default && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500", children: "Default" })
                   ]
                 },
                 list.id
               )),
               taskListSearchTerm.trim() && !taskLists.some(
                 (list) => list.name.toLowerCase() === taskListSearchTerm.trim().toLowerCase()
-              ) && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
+              ) && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
                 "div",
                 {
                   className: "cursor-pointer border-t border-slate-100 bg-slate-50 px-3 py-2.5 text-sm text-violet-700 transition hover:bg-violet-50",
@@ -4395,16 +4939,16 @@ function DevNotesForm({
                   ]
                 }
               ),
-              taskLists.length === 0 && !taskListSearchTerm.trim() && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "px-3 py-2.5 text-sm text-slate-500", children: "No task lists available" })
+              taskLists.length === 0 && !taskListSearchTerm.trim() && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "px-3 py-2.5 text-sm text-slate-500", children: "No task lists available" })
             ] }),
-            pendingTaskListName && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "absolute left-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-amber-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-col gap-3", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("p", { className: "text-xs font-medium text-slate-700", children: [
+            pendingTaskListName && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "absolute left-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-amber-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-col gap-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("p", { className: "text-xs font-medium text-slate-700", children: [
                 'Add "',
                 pendingTaskListName,
                 '"? Press Shift+Enter or approve.'
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex justify-end gap-2", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex justify-end gap-2", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "button",
                   {
                     type: "button",
@@ -4413,7 +4957,7 @@ function DevNotesForm({
                     children: "Cancel"
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "button",
                   {
                     type: "button",
@@ -4428,8 +4972,8 @@ function DevNotesForm({
         ] }),
         (() => {
           const showResolvedBy = Boolean(existingReport) && (statusValue === "Closed" || statusValue === "Resolved") && isAdmin;
-          return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
-            showResolvedBy && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "grid grid-cols-1 gap-4 md:grid-cols-2", children: [
+            showResolvedBy && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
               SearchableSingleSelect,
               {
                 label: "Resolved By",
@@ -4440,10 +4984,10 @@ function DevNotesForm({
                 isSuperscript: isSuperscriptLabels
               }
             ),
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: `${isSuperscriptLabels ? "relative" : ""} ${showResolvedBy ? "" : "md:col-span-2"}`, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Page URL" }),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: FIELD_SURFACE_CLASS, children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "relative flex items-center", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `${isSuperscriptLabels ? "relative" : ""} ${showResolvedBy ? "" : "md:col-span-2"}`, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("label", { className: floatingLabelClass(isSuperscriptLabels), children: "Page URL" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: FIELD_SURFACE_CLASS, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "relative flex items-center", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "input",
                   {
                     type: "text",
@@ -4453,7 +4997,7 @@ function DevNotesForm({
                     readOnly: !existingReport
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+                /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                   "a",
                   {
                     href: composePageUrlWithTab(reportPageUrl),
@@ -4461,7 +5005,7 @@ function DevNotesForm({
                     rel: "noreferrer",
                     className: "absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700",
                     title: "Open in new tab",
-                    children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiExternalLink, { size: 14 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiExternalLink, { size: 14 })
                   }
                 )
               ] }) })
@@ -4469,10 +5013,10 @@ function DevNotesForm({
           ] });
         })()
       ] }) }),
-      existingReport && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(DevNotesDiscussion, { report: existingReport }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "relative flex flex-wrap items-center gap-3", children: existingReport && (onDelete || onArchive) ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(import_jsx_runtime5.Fragment, { children: [
-          onArchive && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+      existingReport && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(DevNotesDiscussion, { report: existingReport }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "relative flex flex-wrap items-center gap-3", children: existingReport && (onDelete || onArchive) ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+          onArchive && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "button",
             {
               type: "button",
@@ -4481,10 +5025,10 @@ function DevNotesForm({
               disabled: loading,
               "aria-label": "Archive",
               title: "Archive",
-              children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiArchive, { size: 16 })
+              children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiArchive, { size: 16 })
             }
           ),
-          onDelete && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          onDelete && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
             "button",
             {
               type: "button",
@@ -4493,13 +5037,13 @@ function DevNotesForm({
               disabled: loading,
               "aria-label": "Delete",
               title: "Delete",
-              children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(import_fi4.FiTrash2, { size: 16 })
+              children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiTrash2, { size: 16 })
             }
           ),
-          pendingDestructiveAction && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "absolute bottom-[calc(100%+8px)] left-0 z-30 min-w-[260px] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "text-sm text-slate-800", children: pendingDestructiveAction === "delete" ? "Delete this dev note permanently?" : "Archive this dev note by setting its status to Closed?" }),
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mt-3 flex justify-end gap-2", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          pendingDestructiveAction && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "absolute bottom-[calc(100%+8px)] left-0 z-30 min-w-[260px] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl shadow-slate-900/10", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "text-sm text-slate-800", children: pendingDestructiveAction === "delete" ? "Delete this dev note permanently?" : "Archive this dev note by setting its status to Closed?" }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "mt-3 flex justify-end gap-2", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                 "button",
                 {
                   type: "button",
@@ -4508,7 +5052,7 @@ function DevNotesForm({
                   children: "Cancel"
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
                 "button",
                 {
                   type: "button",
@@ -4528,10 +5072,78 @@ function DevNotesForm({
             ] })
           ] })
         ] }) : null }),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "flex items-center gap-2", children: renderStatusSaveActions("footer") })
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "flex items-center gap-2", children: renderStatusSaveActions("footer") })
+      ] }),
+      proofCaptureEnabled && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "mt-3 border-t border-slate-200 pt-3", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex items-center gap-2 flex-wrap", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "text-xs font-medium text-slate-500", children: "Proof" }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+            "button",
+            {
+              type: "button",
+              onClick: handleScreenshot,
+              disabled: captureBusy !== null || recorder !== null,
+              className: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed",
+              title: "Capture a screenshot of a screen, window, or tab",
+              children: [
+                captureBusy === "screenshot" ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiLoader, { size: 13, className: "animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCamera, { size: 13 }),
+                "Screenshot"
+              ]
+            }
+          ),
+          isRecordingSupported() && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+            "button",
+            {
+              type: "button",
+              onClick: handleToggleRecording,
+              disabled: captureBusy !== null,
+              className: `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs disabled:opacity-50 disabled:cursor-not-allowed ${recorder ? "border-red-300 text-red-700 hover:bg-red-50" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`,
+              title: recorder ? "Stop recording and attach" : "Record your screen and attach",
+              children: [
+                recorder ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiSquare, { size: 13 }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiVideo, { size: 13 }),
+                recorder ? "Stop recording" : "Record"
+              ]
+            }
+          ),
+          captureBusy === "upload" && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "inline-flex items-center gap-1 text-xs text-slate-500", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiLoader, { size: 12, className: "animate-spin" }),
+            " Uploading\u2026"
+          ] })
+        ] }),
+        captureError && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "mt-1 text-xs text-red-600", children: captureError }),
+        attachments.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("ul", { className: "mt-2 space-y-1", children: attachments.map((a) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+          "li",
+          {
+            className: "flex items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded px-2 py-1",
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+                "a",
+                {
+                  href: a.url,
+                  target: "_blank",
+                  rel: "noreferrer",
+                  className: "truncate hover:underline",
+                  children: a.name
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => removeAttachment(a.url),
+                  className: "text-slate-400 hover:text-red-600 shrink-0",
+                  "aria-label": `Remove ${a.name}`,
+                  title: "Remove",
+                  children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiX, { size: 13 })
+                }
+              )
+            ]
+          },
+          a.url
+        )) })
       ] }),
       renderSaveError(),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mt-2 text-right text-[10px] font-medium tracking-wide text-slate-400", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "mt-2 text-right text-[10px] font-medium tracking-wide text-slate-400", children: [
         "DevNotes v",
         DEVNOTES_VERSION
       ] })
@@ -4539,10 +5151,1199 @@ function DevNotesForm({
   ] });
 }
 
+// src/DevNotesDot.tsx
+var import_react8 = require("react");
+var import_fi6 = require("react-icons/fi");
+
+// src/hooks/useBugReportPosition.ts
+var import_react7 = require("react");
+var subscribers = /* @__PURE__ */ new Set();
+var cleanupGlobalListeners = null;
+var rafId = null;
+var schedulePositionUpdate = () => {
+  if (typeof window === "undefined") return;
+  if (rafId !== null) return;
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null;
+    subscribers.forEach((subscriber) => {
+      try {
+        subscriber();
+      } catch {
+      }
+    });
+  });
+};
+var ensureGlobalListeners = () => {
+  if (cleanupGlobalListeners || typeof window === "undefined" || typeof document === "undefined") {
+    return;
+  }
+  const handleUpdate = () => {
+    schedulePositionUpdate();
+  };
+  const observer = new MutationObserver(handleUpdate);
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
+  window.addEventListener("resize", handleUpdate);
+  window.addEventListener("scroll", handleUpdate, true);
+  document.addEventListener("scroll", handleUpdate, true);
+  cleanupGlobalListeners = () => {
+    window.removeEventListener("resize", handleUpdate);
+    window.removeEventListener("scroll", handleUpdate, true);
+    document.removeEventListener("scroll", handleUpdate, true);
+    observer.disconnect();
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    cleanupGlobalListeners = null;
+  };
+};
+var subscribeToPositionUpdates = (subscriber) => {
+  subscribers.add(subscriber);
+  ensureGlobalListeners();
+  return () => {
+    subscribers.delete(subscriber);
+    if (subscribers.size === 0 && cleanupGlobalListeners) {
+      cleanupGlobalListeners();
+    }
+  };
+};
+var useBugReportPosition = (report) => {
+  const calculate = (0, import_react7.useCallback)(() => {
+    if (!report) return null;
+    return resolveBugReportCoordinates(report);
+  }, [report]);
+  const [position, setPosition] = (0, import_react7.useState)(() => calculate());
+  (0, import_react7.useEffect)(() => {
+    setPosition(calculate());
+  }, [calculate]);
+  (0, import_react7.useEffect)(() => {
+    if (!report) return void 0;
+    return subscribeToPositionUpdates(() => {
+      setPosition(calculate());
+    });
+  }, [report, calculate]);
+  return position;
+};
+
+// src/DevNotesDot.tsx
+var import_jsx_runtime7 = require("react/jsx-runtime");
+var statusConfig = {
+  Open: { color: "red", bgClass: "bg-red-500", bgHoverClass: "bg-red-600", icon: import_fi6.FiAlertCircle },
+  "In Progress": { color: "blue", bgClass: "bg-blue-500", bgHoverClass: "bg-blue-600", icon: import_fi6.FiLoader },
+  "Needs Review": { color: "purple", bgClass: "bg-purple-500", bgHoverClass: "bg-purple-600", icon: import_fi6.FiEye },
+  Resolved: { color: "green", bgClass: "bg-green-500", bgHoverClass: "bg-green-600", icon: import_fi6.FiCheckCircle },
+  Closed: { color: "gray", bgClass: "bg-gray-500", bgHoverClass: "bg-gray-600", icon: import_fi6.FiArchive }
+};
+var severityBadgeColors = {
+  Critical: "bg-red-100 text-red-800",
+  High: "bg-orange-100 text-orange-800",
+  Medium: "bg-yellow-100 text-yellow-800",
+  Low: "bg-green-100 text-green-800"
+};
+var MIN_DRAG_DISTANCE = 5;
+var DEFAULT_DOT_Z_INDEX = 9998;
+var resolveAttachedElementZIndex = (selector) => {
+  if (!selector || typeof document === "undefined" || typeof window === "undefined") return null;
+  const targetElement = document.querySelector(selector);
+  if (!targetElement) return null;
+  let currentElement = targetElement;
+  while (currentElement && currentElement !== document.body && currentElement !== document.documentElement) {
+    const computed = window.getComputedStyle(currentElement).zIndex;
+    if (computed !== "auto") {
+      const parsed = Number.parseInt(computed, 10);
+      if (!Number.isNaN(parsed)) {
+        return parsed;
+      }
+    }
+    currentElement = currentElement.parentElement;
+  }
+  return 0;
+};
+function DevNotesDot({ report }) {
+  const { deleteTask, taskTypes, updateTask, compensate } = useDevNotes();
+  const [isFormOpen, setIsFormOpen] = (0, import_react8.useState)(false);
+  const [isDragging, setIsDragging] = (0, import_react8.useState)(false);
+  const [dragPosition, setDragPosition] = (0, import_react8.useState)(null);
+  const [pendingMove, setPendingMove] = (0, import_react8.useState)(null);
+  const [showTooltip, setShowTooltip] = (0, import_react8.useState)(false);
+  const dragStartRef = (0, import_react8.useRef)(null);
+  const didDragRef = (0, import_react8.useRef)(false);
+  const dotRef = (0, import_react8.useRef)(null);
+  const handleDelete = async () => {
+    const success = await deleteTask(report.id);
+    if (success) {
+      setIsFormOpen(false);
+    }
+  };
+  const getTypeNames = (0, import_react8.useCallback)(() => {
+    return report.types.map((typeId) => {
+      const type = taskTypes.find((t) => t.id === typeId);
+      return type?.name || "Unknown";
+    }).join(", ");
+  }, [report.types, taskTypes]);
+  const persistPosition = (0, import_react8.useCallback)(
+    async (clientX, clientY) => {
+      const payload = calculateBugPositionFromPoint({
+        clientX,
+        clientY,
+        elementsToIgnore: [dotRef.current]
+      });
+      await updateTask(report.id, {
+        x_position: payload.x,
+        y_position: payload.y,
+        target_selector: payload.targetSelector,
+        target_relative_x: payload.targetRelativeX,
+        target_relative_y: payload.targetRelativeY,
+        page_url: normalizePageUrl(`${window.location.pathname}${window.location.search}`)
+      });
+    },
+    [report.id, updateTask]
+  );
+  const anchoredPosition = useBugReportPosition(report);
+  const resolvedPosition = anchoredPosition ?? resolveBugReportCoordinates(report);
+  const handleDragStart = (0, import_react8.useCallback)(
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      didDragRef.current = false;
+      const currentPosition = dragPosition || resolvedPosition;
+      if (!currentPosition) return;
+      dragStartRef.current = {
+        x: event.clientX,
+        y: event.clientY,
+        dotX: currentPosition.x,
+        dotY: currentPosition.y,
+        hasMoved: false
+      };
+      setIsDragging(true);
+      setDragPosition(currentPosition);
+    },
+    [dragPosition, resolvedPosition]
+  );
+  const handleDragMove = (0, import_react8.useCallback)(
+    (event) => {
+      if (!isDragging || !dragStartRef.current) return;
+      const deltaX = event.clientX - dragStartRef.current.x;
+      const deltaY = event.clientY - dragStartRef.current.y;
+      if (!dragStartRef.current.hasMoved && Math.sqrt(deltaX * deltaX + deltaY * deltaY) > MIN_DRAG_DISTANCE) {
+        dragStartRef.current.hasMoved = true;
+      }
+      setDragPosition({
+        x: dragStartRef.current.dotX + deltaX,
+        y: dragStartRef.current.dotY + deltaY
+      });
+    },
+    [isDragging]
+  );
+  const handleDragEnd = (0, import_react8.useCallback)(
+    (event) => {
+      if (!isDragging || !dragStartRef.current) return;
+      const hasMoved = dragStartRef.current.hasMoved;
+      didDragRef.current = hasMoved;
+      setIsDragging(false);
+      dragStartRef.current = null;
+      if (hasMoved && event) {
+        setPendingMove({ clientX: event.clientX, clientY: event.clientY });
+      } else {
+        setDragPosition(null);
+        if (!pendingMove) {
+          setIsFormOpen(true);
+        }
+      }
+    },
+    [isDragging, pendingMove]
+  );
+  const confirmMove = (0, import_react8.useCallback)(async () => {
+    if (!pendingMove) return;
+    await persistPosition(pendingMove.clientX, pendingMove.clientY);
+    setPendingMove(null);
+    setDragPosition(null);
+  }, [pendingMove, persistPosition]);
+  const cancelMove = (0, import_react8.useCallback)(() => {
+    setPendingMove(null);
+    setDragPosition(null);
+  }, []);
+  (0, import_react8.useEffect)(() => {
+    if (!isDragging) return void 0;
+    window.addEventListener("mousemove", handleDragMove);
+    window.addEventListener("mouseup", handleDragEnd);
+    return () => {
+      window.removeEventListener("mousemove", handleDragMove);
+      window.removeEventListener("mouseup", handleDragEnd);
+    };
+  }, [isDragging, handleDragMove, handleDragEnd]);
+  if (!resolvedPosition && !dragPosition) {
+    return null;
+  }
+  const displayPosition = dragPosition || resolvedPosition;
+  const attachedElementZIndex = resolveAttachedElementZIndex(report.target_selector);
+  const dotZIndex = attachedElementZIndex !== null ? attachedElementZIndex + 1 : DEFAULT_DOT_Z_INDEX;
+  const config = statusConfig[report.status] || statusConfig.Open;
+  const StatusIcon = config.icon;
+  const handleKeyDown = (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setIsFormOpen(true);
+    }
+  };
+  const creatorName = report.creator?.full_name || report.creator?.email || report.created_by || "Unknown";
+  const descriptionPreview = report.description?.trim() || "No description provided.";
+  const createdLabel = new Date(report.created_at).toLocaleString();
+  const needsApproval = !report.approved && !report.ai_ready;
+  const compensated = compensate(displayPosition.x, displayPosition.y);
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(import_jsx_runtime7.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+      "div",
+      {
+        "data-devnotes-ui": true,
+        className: "group",
+        style: {
+          position: "absolute",
+          left: `${compensated.x}px`,
+          top: `${compensated.y}px`,
+          transform: "translate(-50%, -50%)",
+          zIndex: isDragging ? dotZIndex + 1 : dotZIndex
+        },
+        onMouseEnter: () => !isFormOpen && !isDragging && setShowTooltip(true),
+        onMouseLeave: () => setShowTooltip(false),
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+            "div",
+            {
+              ref: dotRef,
+              className: `${isDragging ? `${config.bgHoverClass} w-8 h-8` : `${config.bgClass} w-6 h-6`} rounded-full border-[3px] border-white flex items-center justify-center transition-all duration-150 ${isDragging ? "shadow-[0_4px_16px_rgba(0,0,0,0.4)] cursor-grabbing" : "shadow-[0_2px_8px_rgba(0,0,0,0.3)] cursor-pointer hover:scale-[1.2] hover:shadow-[0_4px_12px_rgba(0,0,0,0.4)]"}`,
+              onMouseDown: handleDragStart,
+              onClick: (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (didDragRef.current) {
+                  didDragRef.current = false;
+                  return;
+                }
+                if (pendingMove) return;
+                setIsFormOpen(true);
+              },
+              onKeyDown: handleKeyDown,
+              tabIndex: 0,
+              role: "button",
+              children: [
+                isDragging ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiMove, { color: "white", size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(StatusIcon, { color: "white", size: 12 }),
+                needsApproval && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "absolute -top-2 -right-2 text-base font-bold text-orange-500 pointer-events-none leading-none", children: "*" })
+              ]
+            }
+          ),
+          showTooltip && !pendingMove && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-[280px] bg-gray-800 text-white rounded-lg p-3 shadow-xl z-[2147483647] pointer-events-none", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "font-bold text-sm mb-1", children: report.title }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "flex items-center gap-2 mb-1 flex-wrap", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: `text-xs px-1.5 py-0.5 rounded ${severityBadgeColors[report.severity] || "bg-gray-100 text-gray-800"}`, children: report.severity }),
+              /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { className: `text-xs px-1.5 py-0.5 rounded flex items-center gap-1 ${config.color === "red" ? "bg-red-100 text-red-800" : config.color === "blue" ? "bg-blue-100 text-blue-800" : config.color === "purple" ? "bg-purple-100 text-purple-800" : config.color === "green" ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-800"}`, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(StatusIcon, { size: 10 }),
+                report.status
+              ] }),
+              report.approved && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "text-xs px-1.5 py-0.5 rounded bg-green-100 text-green-800", children: "Approved" }),
+              report.ai_ready && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "text-xs px-1.5 py-0.5 rounded bg-purple-100 text-purple-800", children: "AI Ready" })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "text-xs text-gray-300", children: getTypeNames() }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "text-xs text-gray-200 mt-2", children: descriptionPreview }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "text-xs text-gray-300 mt-2", children: [
+              "Created by ",
+              creatorName,
+              " on ",
+              createdLabel
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "text-xs text-gray-400 mt-1", children: "Click to view/edit or drag to reposition" }),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-800" })
+          ] }),
+          pendingMove && !isDragging && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 mt-2 flex gap-1.5", style: { pointerEvents: "auto" }, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+              "button",
+              {
+                className: "w-8 h-8 rounded-full bg-green-500 hover:bg-green-600 flex items-center justify-center shadow-lg border-2 border-white cursor-pointer transition-colors",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  confirmMove();
+                },
+                title: "Confirm new position",
+                children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiCheck, { color: "white", size: 14 })
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+              "button",
+              {
+                className: "w-8 h-8 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center shadow-lg border-2 border-white cursor-pointer transition-colors",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  cancelMove();
+                },
+                title: "Cancel move",
+                children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiX, { color: "white", size: 14 })
+              }
+            )
+          ] })
+        ]
+      }
+    ),
+    isFormOpen && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(import_jsx_runtime7.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+        "div",
+        {
+          "data-devnotes-ui": true,
+          style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9998, pointerEvents: "auto" },
+          onClick: () => setIsFormOpen(false)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { "data-devnotes-ui": true, style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl", "data-bug-form": true, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+        DevNotesForm,
+        {
+          pageUrl: report.page_url,
+          xPosition: report.x_position,
+          yPosition: report.y_position,
+          targetSelector: report.target_selector ?? null,
+          targetRelativeX: report.target_relative_x ?? null,
+          targetRelativeY: report.target_relative_y ?? null,
+          existingReport: report,
+          onSave: () => setIsFormOpen(false),
+          onCancel: () => setIsFormOpen(false),
+          onDelete: handleDelete
+        }
+      ) }) })
+    ] })
+  ] });
+}
+
+// src/DevNotesStepDot.tsx
+var import_react9 = require("react");
+var import_jsx_runtime8 = require("react/jsx-runtime");
+function stepColor(index) {
+  const lightness = Math.min(42 + (index - 1) * 7, 74);
+  return `hsl(214, 84%, ${lightness}%)`;
+}
+function resolvePosition(dot) {
+  if (dot.x_position == null || dot.y_position == null) return null;
+  if (typeof document !== "undefined" && dot.target_selector) {
+    let element = null;
+    try {
+      element = document.querySelector(dot.target_selector);
+    } catch {
+      element = null;
+    }
+    if (element && isElementVisible(element)) {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+  }
+  return resolveStoredCoordinates(dot.x_position, dot.y_position);
+}
+function DevNotesStepDot({ dot, onOpenStory }) {
+  const { compensate } = useDevNotes();
+  const [showTooltip, setShowTooltip] = (0, import_react9.useState)(false);
+  const clickable = Boolean(onOpenStory);
+  const position = resolvePosition(dot);
+  if (!position) return null;
+  const compensated = compensate(position.x, position.y);
+  const color = stepColor(dot.index);
+  return /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+    "div",
+    {
+      "data-devnotes-ui": true,
+      "data-devnotes-step-dot": true,
+      style: {
+        position: "absolute",
+        left: `${compensated.x}px`,
+        top: `${compensated.y}px`,
+        transform: "translate(-50%, -50%)",
+        zIndex: 9993,
+        pointerEvents: "auto"
+      },
+      onMouseEnter: () => setShowTooltip(true),
+      onMouseLeave: () => setShowTooltip(false),
+      onClick: clickable ? () => onOpenStory?.(dot) : void 0,
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+          "div",
+          {
+            className: "flex items-center justify-center rounded-full border-2 border-white font-semibold text-white",
+            style: {
+              width: 22,
+              height: 22,
+              backgroundColor: color,
+              fontSize: 11,
+              boxShadow: "0 2px 6px rgba(0,0,0,0.3)",
+              cursor: clickable ? "pointer" : "default"
+            },
+            title: clickable ? `Open story: ${dot.storyTitle}` : void 0,
+            children: dot.index
+          }
+        ),
+        showTooltip && /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("div", { className: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-[240px] rounded-lg bg-gray-800 p-2.5 text-white shadow-xl pointer-events-none z-[2147483647]", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("div", { className: "text-[10px] font-semibold uppercase tracking-wide text-blue-300", children: [
+            dot.storyTitle,
+            " \xB7 Step ",
+            dot.index
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { className: "mt-1 text-xs text-gray-100", children: dot.body }),
+          /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-800" })
+        ] })
+      ]
+    }
+  );
+}
+
+// src/DevNotesStoryRecorder.tsx
+var import_react10 = require("react");
+var import_react_dom = require("react-dom");
+var import_fi7 = require("react-icons/fi");
+var import_jsx_runtime9 = require("react/jsx-runtime");
+function DevNotesStoryRecorder() {
+  const {
+    canRecordUserStory,
+    isRecordingStory,
+    recordedSteps,
+    savingStory,
+    storyError,
+    stopUserStoryRecording,
+    cancelUserStoryRecording,
+    updateRecordedStep,
+    deleteRecordedStep,
+    moveRecordedStep,
+    saveUserStory,
+    dotContainer
+  } = useDevNotes();
+  const [title, setTitle] = (0, import_react10.useState)("");
+  const [testUrl, setTestUrl] = (0, import_react10.useState)("");
+  const [description, setDescription] = (0, import_react10.useState)("");
+  if (!canRecordUserStory || !dotContainer) return null;
+  const reviewing = !isRecordingStory && recordedSteps.length > 0;
+  const handleSave = async () => {
+    const ok = await saveUserStory({
+      title,
+      description_md: description,
+      test_url: testUrl
+    });
+    if (ok) {
+      setTitle("");
+      setTestUrl("");
+      setDescription("");
+    }
+  };
+  const handleCancel = () => {
+    cancelUserStoryRecording();
+    setTitle("");
+    setTestUrl("");
+    setDescription("");
+  };
+  return (0, import_react_dom.createPortal)(
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { "data-devnotes-ui": true, "data-devnotes-recorder": true, children: [
+      isRecordingStory && /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
+        "div",
+        {
+          style: {
+            position: "fixed",
+            bottom: 24,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 2147483646,
+            pointerEvents: "auto"
+          },
+          className: "flex items-center gap-3 rounded-full bg-blue-600 px-5 py-2.5 text-white shadow-xl",
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("span", { className: "relative flex h-3 w-3", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" }),
+              /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "relative inline-flex h-3 w-3 rounded-full bg-white" })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("span", { className: "text-sm font-medium", children: [
+              "Recording test case \xB7 ",
+              recordedSteps.length,
+              " ",
+              recordedSteps.length === 1 ? "step" : "steps"
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
+              "button",
+              {
+                type: "button",
+                onClick: stopUserStoryRecording,
+                className: "inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold transition hover:bg-white/30",
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiSquare, { size: 12 }),
+                  " Stop & Review"
+                ]
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+              "button",
+              {
+                type: "button",
+                onClick: handleCancel,
+                "aria-label": "Cancel recording",
+                className: "inline-flex h-6 w-6 items-center justify-center rounded-full transition hover:bg-white/20",
+                children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiX, { size: 14 })
+              }
+            )
+          ]
+        }
+      ),
+      reviewing && /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(import_jsx_runtime9.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+          "div",
+          {
+            style: {
+              position: "fixed",
+              inset: 0,
+              background: "rgba(0,0,0,0.4)",
+              zIndex: 2147483646,
+              pointerEvents: "auto"
+            },
+            onClick: handleCancel
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+          "div",
+          {
+            style: {
+              position: "fixed",
+              inset: 0,
+              zIndex: 2147483647,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 16,
+              pointerEvents: "none"
+            },
+            children: /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
+              "div",
+              {
+                className: "pointer-events-auto flex max-h-[calc(100vh-32px)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl",
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex items-center justify-between border-b border-slate-200 px-5 py-4", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex items-center gap-2", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiVideo, { className: "text-blue-600" }),
+                      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "text-base font-semibold text-slate-900", children: "New User Story (Test Case)" })
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: handleCancel,
+                        "aria-label": "Close",
+                        className: "inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100",
+                        children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiX, { size: 16 })
+                      }
+                    )
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex-1 overflow-y-auto px-5 py-4", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: [
+                      "Title ",
+                      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "text-rose-500", children: "*" })
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                      "input",
+                      {
+                        type: "text",
+                        value: title,
+                        onChange: (e) => setTitle(e.target.value),
+                        placeholder: "e.g. User can create a survey",
+                        className: "mb-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: "Test URL" }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                      "input",
+                      {
+                        type: "text",
+                        value: testUrl,
+                        onChange: (e) => setTestUrl(e.target.value),
+                        placeholder: "Starting URL for the test (optional)",
+                        className: "mb-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: "Description" }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                      "textarea",
+                      {
+                        value: description,
+                        onChange: (e) => setDescription(e.target.value),
+                        placeholder: "What does this test case verify? (optional)",
+                        rows: 2,
+                        className: "mb-4 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "mb-2 flex items-center justify-between", children: /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("span", { className: "text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: [
+                      "Steps (",
+                      recordedSteps.length,
+                      ")"
+                    ] }) }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("ol", { className: "space-y-2", children: recordedSteps.map((step, i) => /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
+                      "li",
+                      {
+                        className: "flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2",
+                        children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                            "span",
+                            {
+                              className: "mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white",
+                              style: {
+                                backgroundColor: `hsl(214, 84%, ${Math.min(42 + i * 7, 74)}%)`
+                              },
+                              children: i + 1
+                            }
+                          ),
+                          /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                            "textarea",
+                            {
+                              value: step.body,
+                              onChange: (e) => updateRecordedStep(step.id, e.target.value),
+                              rows: 1,
+                              className: "min-h-[28px] flex-1 resize-y rounded border border-transparent bg-transparent px-1 py-0.5 text-sm text-slate-800 outline-none focus:border-slate-300 focus:bg-white"
+                            }
+                          ),
+                          /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex shrink-0 flex-col", children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                              "button",
+                              {
+                                type: "button",
+                                onClick: () => moveRecordedStep(step.id, "up"),
+                                disabled: i === 0,
+                                "aria-label": "Move step up",
+                                className: "text-slate-400 transition hover:text-slate-700 disabled:opacity-30",
+                                children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiChevronUp, { size: 14 })
+                              }
+                            ),
+                            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                              "button",
+                              {
+                                type: "button",
+                                onClick: () => moveRecordedStep(step.id, "down"),
+                                disabled: i === recordedSteps.length - 1,
+                                "aria-label": "Move step down",
+                                className: "text-slate-400 transition hover:text-slate-700 disabled:opacity-30",
+                                children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiChevronDown, { size: 14 })
+                              }
+                            )
+                          ] }),
+                          /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: () => deleteRecordedStep(step.id),
+                              "aria-label": "Delete step",
+                              className: "mt-0.5 shrink-0 text-rose-400 transition hover:text-rose-600",
+                              children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiTrash2, { size: 13 })
+                            }
+                          )
+                        ]
+                      },
+                      step.id
+                    )) })
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "border-t border-slate-200 px-5 py-3", children: [
+                    storyError && /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("p", { className: "mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700", children: storyError }),
+                    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex items-center justify-end gap-2", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: handleCancel,
+                          className: "rounded-full border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50",
+                          children: "Discard"
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: handleSave,
+                          disabled: savingStory || !title.trim() || recordedSteps.length === 0,
+                          className: "inline-flex items-center gap-2 rounded-full bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300",
+                          children: [
+                            savingStory ? /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" }) : /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi7.FiSave, { size: 14 }),
+                            "Save to Specs"
+                          ]
+                        }
+                      )
+                    ] })
+                  ] })
+                ]
+              }
+            )
+          }
+        )
+      ] })
+    ] }),
+    dotContainer
+  );
+}
+
+// src/DevNotesOverlay.tsx
+var import_jsx_runtime10 = require("react/jsx-runtime");
+function DevNotesOverlay({
+  openReportId,
+  onOpenReportClose
+} = {}) {
+  const {
+    isEnabled,
+    setIsEnabled,
+    showTasksAlways,
+    hideResolvedClosed,
+    tasks,
+    currentPageTasks,
+    deleteTask,
+    updateTask,
+    dotContainer,
+    compensate,
+    role,
+    user,
+    showStepDots,
+    currentPageStepDots
+  } = useDevNotes();
+  const [pendingDot, setPendingDot] = (0, import_react11.useState)(null);
+  const [showPendingForm, setShowPendingForm] = (0, import_react11.useState)(false);
+  const [openedReport, setOpenedReport] = (0, import_react11.useState)(null);
+  const pendingDotRef = (0, import_react11.useRef)(null);
+  const [isDragging, setIsDragging] = (0, import_react11.useState)(false);
+  const dragStartRef = (0, import_react11.useRef)(null);
+  const didDragRef = (0, import_react11.useRef)(false);
+  const justEnabledRef = (0, import_react11.useRef)(false);
+  (0, import_react11.useEffect)(() => {
+    if (isEnabled) {
+      justEnabledRef.current = true;
+      const timer = setTimeout(() => {
+        justEnabledRef.current = false;
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+    justEnabledRef.current = false;
+    return void 0;
+  }, [isEnabled]);
+  (0, import_react11.useEffect)(() => {
+    if (openReportId) {
+      const report = tasks.find((r) => r.id === openReportId);
+      if (report) {
+        setOpenedReport(report);
+      }
+    }
+  }, [openReportId, tasks]);
+  (0, import_react11.useEffect)(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        if (showPendingForm) {
+          setShowPendingForm(false);
+        } else if (pendingDot) {
+          setPendingDot(null);
+        } else if (isEnabled) {
+          setIsEnabled(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isEnabled, setIsEnabled, pendingDot, showPendingForm]);
+  (0, import_react11.useEffect)(() => {
+    if (isEnabled && !showPendingForm) {
+      const hostCursor = document.body.style.cursor;
+      document.body.style.cursor = "crosshair";
+      return () => {
+        document.body.style.cursor = hostCursor;
+      };
+    }
+    return void 0;
+  }, [isEnabled, showPendingForm]);
+  const handleCloseOpenedReport = (0, import_react11.useCallback)(() => {
+    setOpenedReport(null);
+    onOpenReportClose?.();
+  }, [onOpenReportClose]);
+  const handleDeleteOpenedReport = (0, import_react11.useCallback)(async () => {
+    if (openedReport) {
+      await deleteTask(openedReport.id);
+      setOpenedReport(null);
+      onOpenReportClose?.();
+    }
+  }, [openedReport, deleteTask, onOpenReportClose]);
+  const handleArchiveOpenedReport = (0, import_react11.useCallback)(async () => {
+    if (!openedReport) return;
+    const archived = await updateTask(openedReport.id, {
+      status: "Closed",
+      resolved_by: openedReport.resolved_by || user.id
+    });
+    if (archived) {
+      setOpenedReport(null);
+      onOpenReportClose?.();
+    }
+  }, [openedReport, updateTask, onOpenReportClose, user.id]);
+  (0, import_react11.useEffect)(() => {
+    if (!isEnabled || showPendingForm) return void 0;
+    const handleDocumentClick = (e) => {
+      if (justEnabledRef.current) return;
+      const target = e.target;
+      if (target.closest("[data-devnotes-ui]") || target.closest("[data-bug-form]") || target.closest("[data-bug-dot]") || target.closest("[data-bug-menu]") || target.closest("[data-pending-dot]")) {
+        return;
+      }
+      const position = calculateBugPositionFromPoint({
+        clientX: e.clientX,
+        clientY: e.clientY
+      });
+      setPendingDot(position);
+    };
+    document.addEventListener("click", handleDocumentClick);
+    return () => document.removeEventListener("click", handleDocumentClick);
+  }, [isEnabled, showPendingForm]);
+  const handleSave = (0, import_react11.useCallback)((_report) => {
+    setPendingDot(null);
+    setShowPendingForm(false);
+  }, []);
+  const handleCancel = (0, import_react11.useCallback)(() => {
+    setPendingDot(null);
+    setShowPendingForm(false);
+  }, []);
+  const handlePendingDotClick = (0, import_react11.useCallback)((e) => {
+    e.stopPropagation();
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    setIsDragging(false);
+    setShowPendingForm(true);
+  }, []);
+  const handleDragStart = (0, import_react11.useCallback)(
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pendingDot) return;
+      didDragRef.current = false;
+      setIsDragging(true);
+      dragStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        dotX: pendingDot.x,
+        dotY: pendingDot.y
+      };
+    },
+    [pendingDot]
+  );
+  const handleDragMove = (0, import_react11.useCallback)(
+    (e) => {
+      if (!isDragging || !dragStartRef.current || !pendingDot) return;
+      const deltaX = e.clientX - dragStartRef.current.x;
+      const deltaY = e.clientY - dragStartRef.current.y;
+      if (Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3) {
+        didDragRef.current = true;
+      }
+      setPendingDot(
+        (prev) => prev ? {
+          ...prev,
+          x: dragStartRef.current.dotX + deltaX,
+          y: dragStartRef.current.dotY + deltaY
+        } : prev
+      );
+    },
+    [isDragging, pendingDot]
+  );
+  const handleDragEnd = (0, import_react11.useCallback)((event) => {
+    setIsDragging(false);
+    dragStartRef.current = null;
+    if (event && didDragRef.current) {
+      const position = calculateBugPositionFromPoint({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        elementsToIgnore: [pendingDotRef.current]
+      });
+      setPendingDot(position);
+    }
+  }, []);
+  (0, import_react11.useEffect)(() => {
+    if (isDragging) {
+      window.addEventListener("mousemove", handleDragMove);
+      window.addEventListener("mouseup", handleDragEnd);
+      return () => {
+        window.removeEventListener("mousemove", handleDragMove);
+        window.removeEventListener("mouseup", handleDragEnd);
+      };
+    }
+    return void 0;
+  }, [isDragging, handleDragMove, handleDragEnd]);
+  const visiblePageReports = (0, import_react11.useMemo)(
+    () => currentPageTasks.filter((report) => {
+      if (hideResolvedClosed) {
+        return report.status !== "Closed" && report.status !== "Resolved";
+      }
+      return true;
+    }),
+    [currentPageTasks, hideResolvedClosed]
+  );
+  const renderOpenedReportModal = () => {
+    if (!openedReport) return null;
+    return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+        "div",
+        {
+          style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9997, pointerEvents: "auto" },
+          onClick: handleCloseOpenedReport
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+        "div",
+        {
+          className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl",
+          "data-bug-form": true,
+          children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+            DevNotesForm,
+            {
+              pageUrl: openedReport.page_url,
+              xPosition: openedReport.x_position,
+              yPosition: openedReport.y_position,
+              targetSelector: openedReport.target_selector ?? null,
+              targetRelativeX: openedReport.target_relative_x ?? null,
+              targetRelativeY: openedReport.target_relative_y ?? null,
+              existingReport: openedReport,
+              onSave: handleCloseOpenedReport,
+              onCancel: handleCloseOpenedReport,
+              onDelete: handleDeleteOpenedReport,
+              onArchive: handleArchiveOpenedReport
+            }
+          )
+        }
+      ) })
+    ] });
+  };
+  if (role === "none") return null;
+  const sharedLayer = /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(DevNotesStoryRecorder, {}),
+    showStepDots && dotContainer && (0, import_react_dom2.createPortal)(
+      /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(import_jsx_runtime10.Fragment, { children: currentPageStepDots.map((dot) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+        DevNotesStepDot,
+        {
+          dot,
+          onOpenStory: (d) => {
+            const parent = tasks.find(
+              (t) => t.title === d.storyTitle || t.id === d.storySlug
+            );
+            if (parent) setOpenedReport(parent);
+          }
+        },
+        dot.id
+      )) }),
+      dotContainer
+    )
+  ] });
+  if (!isEnabled) {
+    return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+      sharedLayer,
+      dotContainer && (0, import_react_dom2.createPortal)(
+        /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+          showTasksAlways && visiblePageReports.map((report) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { "data-bug-dot": true, style: { pointerEvents: "auto" }, children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(DevNotesDot, { report }) }, report.id)),
+          renderOpenedReportModal()
+        ] }),
+        dotContainer
+      )
+    ] });
+  }
+  if (!dotContainer) return sharedLayer;
+  const pendingViewport = pendingDot ? compensate(
+    pendingDot.x - (typeof window !== "undefined" ? window.scrollX : 0),
+    pendingDot.y - (typeof window !== "undefined" ? window.scrollY : 0)
+  ) : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+    sharedLayer,
+    (0, import_react_dom2.createPortal)(
+      /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
+          "div",
+          {
+            style: { position: "absolute", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 9989, maxWidth: "calc(100% - 152px)", pointerEvents: "auto" },
+            className: "bg-red-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2",
+            children: [
+              pendingDot && !showPendingForm ? /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(import_fi8.FiMove, {}) : /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(import_fi8.FiCrosshair, {}),
+              /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("span", { className: "text-sm font-medium", children: pendingDot && !showPendingForm ? "Click pin to add details, or click elsewhere to reposition" : "Click anywhere to create a task" })
+            ]
+          }
+        ),
+        visiblePageReports.map((report) => /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { "data-bug-dot": true, style: { pointerEvents: "auto" }, children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(DevNotesDot, { report }) }, report.id)),
+        pendingDot && pendingViewport && /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+          "div",
+          {
+            "data-pending-dot": true,
+            ref: pendingDotRef,
+            className: `w-8 h-8 rounded-full border-[3px] border-white z-[9998] flex items-center justify-center transition-all duration-150 ${isDragging ? "bg-red-600 shadow-[0_4px_16px_rgba(0,0,0,0.4)] cursor-grabbing" : "bg-red-500 shadow-[0_2px_8px_rgba(0,0,0,0.3)] cursor-grab animate-devnotes-pulse hover:scale-110"}`,
+            style: {
+              position: "absolute",
+              left: `${pendingViewport.x}px`,
+              top: `${pendingViewport.y}px`,
+              transform: "translate(-50%, -50%)",
+              pointerEvents: "auto"
+            },
+            onMouseDown: handleDragStart,
+            onClick: handlePendingDotClick,
+            title: "Drag to reposition, click to add details",
+            children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(import_fi8.FiMove, { color: "white", size: 14 })
+          }
+        ),
+        pendingDot && /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(import_jsx_runtime10.Fragment, { children: [
+          showPendingForm && /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+            "div",
+            {
+              style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9997, pointerEvents: "auto" },
+              onClick: handleCancel
+            }
+          ),
+          showPendingForm && /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+            "div",
+            {
+              className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl",
+              "data-bug-form": true,
+              children: /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
+                DevNotesForm,
+                {
+                  pageUrl: `${window.location.pathname}${window.location.search}`,
+                  xPosition: pendingDot.x,
+                  yPosition: pendingDot.y,
+                  targetSelector: pendingDot.targetSelector,
+                  targetRelativeX: pendingDot.targetRelativeX,
+                  targetRelativeY: pendingDot.targetRelativeY,
+                  onSave: handleSave,
+                  onCancel: handleCancel
+                }
+              )
+            }
+          ) })
+        ] }),
+        openedReport && !pendingDot && renderOpenedReportModal()
+      ] }),
+      dotContainer
+    )
+  ] });
+}
+
+// src/DevNotesPanel.tsx
+var import_react14 = require("react");
+var import_fi11 = require("react-icons/fi");
+
+// src/panelStyles.ts
+var panelHeadingStyle = {
+  margin: "0 0 6px",
+  fontSize: 15,
+  fontWeight: 600,
+  lineHeight: 1.4,
+  color: "#111827"
+};
+var panelTextStyle = {
+  margin: "0 0 12px",
+  fontSize: 14,
+  lineHeight: 1.55,
+  color: "#4b5563"
+};
+var panelButtonStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 8,
+  minHeight: 40,
+  padding: "8px 14px",
+  boxSizing: "border-box",
+  border: "1px solid #d1d5db",
+  borderRadius: 8,
+  background: "#ffffff",
+  color: "#1f2937",
+  fontSize: 14,
+  fontWeight: 500,
+  cursor: "pointer"
+};
+var panelPrimaryButtonStyle = {
+  ...panelButtonStyle,
+  border: "1px solid #1d4ed8",
+  background: "#1d4ed8",
+  color: "#ffffff"
+};
+
+// src/DevNotesAbout.tsx
+var import_jsx_runtime11 = require("react/jsx-runtime");
+var listStyle = {
+  ...panelTextStyle,
+  margin: 0,
+  paddingLeft: 20,
+  listStyle: "disc"
+};
+var itemStyle = { marginBottom: 6 };
+function DevNotesAbout() {
+  const { app, aiProvider, canRecordUserStory, capabilities } = useDevNotes();
+  const collected = [
+    "What you write: the title, description, expected and actual behavior, type, severity, status, assignee, and any comments.",
+    "The full page address, where you put the marker, and a technical description of the page element under it. Values in the address that look like secrets, such as tokens and passwords, are removed.",
+    "Your browser name and full browser identifier, operating system platform, language, time zone, screen size, window size and pixel density, and the time.",
+    "Your name, email address and user ID, as this app knows them.",
+    ...app ? ["The app details shown above."] : [],
+    ...capabilities.attachments ? [
+      "Screenshots and screen recordings, only when you press the button and choose what to share. They are uploaded as soon as you take them, before the report is saved. Recordings have no sound."
+    ] : [],
+    ...canRecordUserStory ? [
+      "When you record a user story: what you click, the text you enter, the options you choose and the pages you open, until you stop. Password fields are masked. Nothing is sent until you save it."
+    ] : [],
+    ...aiProvider ? [
+      "When you use the AI review: your draft, your answers and the page and browser details above go to this app's AI provider."
+    ] : []
+  ];
+  const notCollected = [
+    "Your screen, unless you take a screenshot or recording yourself.",
+    "Sound or camera.",
+    canRecordUserStory ? "Your clicks and typing in this app, unless you start a user story recording." : "Your clicks and typing in this app.",
+    "Cookies, passwords, console messages or network traffic."
+  ];
+  return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { style: { maxWidth: 600, display: "flex", flexDirection: "column", gap: 24 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("h3", { style: panelHeadingStyle, children: "What DevNotes is for" }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("p", { style: { ...panelTextStyle, margin: 0 }, children: "DevNotes lets you report a problem or an idea from the exact place you noticed it, with enough evidence that a developer can act on it without asking you a follow-up question." })
+    ] }),
+    app && /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("h3", { style: panelHeadingStyle, children: "This app" }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("p", { style: { ...panelTextStyle, margin: "0 0 6px", color: "#111827", fontWeight: 500 }, children: app.name }),
+      app.description && /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("p", { style: panelTextStyle, children: app.description }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(AppLink, { label: "Website", url: app.url }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(AppLink, { label: "App store", url: app.appStoreUrl }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(AppLink, { label: "Source repository", url: app.repositoryUrl })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("h3", { style: panelHeadingStyle, children: "What a report includes" }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("ul", { style: listStyle, children: collected.map((item, index) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("li", { style: itemStyle, children: item }, index)) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("h3", { style: panelHeadingStyle, children: "What DevNotes does not collect" }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("ul", { style: listStyle, children: notCollected.map((item, index) => /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("li", { style: itemStyle, children: item }, index)) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("h3", { style: panelHeadingStyle, children: "Where it goes" }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("p", { style: panelTextStyle, children: "Reports go through this app's own server and are saved in Focus: Forge. The team may also be emailed about new reports. This browser remembers your DevNotes settings, the icon's position and recorded step markers." }),
+      /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("p", { style: { ...panelTextStyle, margin: 0 }, children: [
+        "Version ",
+        DEVNOTES_VERSION
+      ] })
+    ] })
+  ] });
+}
+function AppLink({ label, url }) {
+  const href = toSafeHttpUrl(url);
+  if (!href) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("p", { style: { ...panelTextStyle, margin: "0 0 4px", overflowWrap: "anywhere" }, children: [
+    label,
+    ":",
+    " ",
+    /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
+      "a",
+      {
+        href,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        style: { color: "#1d4ed8", textDecoration: "underline" },
+        children: href
+      }
+    )
+  ] });
+}
+
 // src/DevNotesForgeBanner.tsx
-var import_react6 = require("react");
-var import_fi5 = require("react-icons/fi");
-var import_jsx_runtime6 = require("react/jsx-runtime");
+var import_react12 = require("react");
+var import_fi9 = require("react-icons/fi");
+var import_jsx_runtime12 = require("react/jsx-runtime");
 function buildForgeDebugPrompt(err) {
   return `The Politogy VRM DevNotes panel cannot reach Focus Forge. Debug and fix the backend Forge connection.
 Error: ${err.message}
@@ -4564,7 +6365,7 @@ var wrapStyle = {
 };
 function DevNotesForgeBanner({ style }) {
   const { forgeStatus } = useDevNotes();
-  const [copied, setCopied] = (0, import_react6.useState)(false);
+  const [copied, setCopied] = (0, import_react12.useState)(false);
   const disconnected = forgeStatus?.connected === false;
   if (!disconnected) return null;
   const err = forgeStatus?.error || {
@@ -4582,15 +6383,15 @@ function DevNotesForgeBanner({ style }) {
     } catch {
     }
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { role: "alert", style: { ...wrapStyle, ...style }, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiAlertTriangle, { size: 16, style: { flexShrink: 0, marginTop: 1, color: "#dc2626" } }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { style: { fontWeight: 500 }, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { "data-devnotes-ui": true, role: "alert", style: { ...wrapStyle, ...style }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi9.FiAlertTriangle, { size: 16, style: { flexShrink: 0, marginTop: 1, color: "#dc2626" } }),
+      /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { style: { fontWeight: 500 }, children: [
         "Forge is disconnected. ",
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { style: { fontWeight: 400 }, children: err.message })
+        /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { style: { fontWeight: 400 }, children: err.message })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
       "button",
       {
         type: "button",
@@ -4609,7 +6410,7 @@ function DevNotesForgeBanner({ style }) {
           cursor: "pointer"
         },
         children: [
-          copied ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCheck, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_fi5.FiCopy, { size: 12 }),
+          copied ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi9.FiCheck, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi9.FiCopy, { size: 12 }),
           copied ? "Copied!" : "Copy debug prompt"
         ]
       }
@@ -4617,8 +6418,460 @@ function DevNotesForgeBanner({ style }) {
   ] });
 }
 
+// src/DevNotesTaskListContent.tsx
+var import_fi10 = require("react-icons/fi");
+var import_jsx_runtime13 = require("react/jsx-runtime");
+var STATUS_STYLES = {
+  Open: { background: "#fee2e2", color: "#b91c1c" },
+  "In Progress": { background: "#dbeafe", color: "#1d4ed8" },
+  "Needs Review": { background: "#f3e8ff", color: "#7e22ce" },
+  Resolved: { background: "#dcfce7", color: "#15803d" },
+  Closed: { background: "#f3f4f6", color: "#4b5563" }
+};
+var SEVERITY_STYLES = {
+  Critical: { background: "#ef4444", color: "#ffffff" },
+  High: { background: "#ffedd5", color: "#c2410c" },
+  Medium: { background: "#fef9c3", color: "#a16207" },
+  Low: { background: "#f3f4f6", color: "#4b5563" }
+};
+var pill = (extra) => ({
+  display: "inline-block",
+  padding: "2px 8px",
+  borderRadius: 9999,
+  fontSize: 12,
+  fontWeight: 500,
+  whiteSpace: "nowrap",
+  ...extra
+});
+var thStyle = {
+  padding: "8px 12px",
+  fontWeight: 500,
+  fontSize: 11,
+  textTransform: "uppercase",
+  letterSpacing: "0.05em",
+  color: "#6b7280",
+  textAlign: "left"
+};
+var tdStyle = {
+  padding: "10px 12px",
+  borderTop: "1px solid #f3f4f6",
+  verticalAlign: "top"
+};
+var controlStyle = {
+  padding: "8px 8px",
+  fontSize: 14,
+  border: "1px solid #e5e7eb",
+  borderRadius: 6,
+  background: "#ffffff",
+  color: "#111827",
+  outline: "none",
+  boxSizing: "border-box"
+};
+function DevNotesTaskListContent({
+  data,
+  onNavigateToPage
+}) {
+  const {
+    loading,
+    unreadCounts,
+    deleteTask,
+    updateTask,
+    user,
+    visibleReportIds,
+    stats,
+    accessibleReports,
+    filteredReports,
+    searchQuery,
+    setSearchQuery,
+    filterStatus,
+    setFilterStatus,
+    filterSeverity,
+    setFilterSeverity,
+    showClosed,
+    setShowClosed,
+    sortField,
+    sortDir,
+    handleSort,
+    selectedReport,
+    setSelectedReport,
+    getStaleMeta,
+    getProfileName,
+    getPageLabel,
+    formatDate,
+    tasks,
+    appLinkStatus
+  } = data;
+  const discovery = appLinkStatus?.projectDiscovery;
+  const forgeBaseUrl = toSafeHttpUrl(discovery?.baseUrl);
+  const forgeProjectUrl = forgeBaseUrl && discovery?.projectId ? `${forgeBaseUrl.replace(/\/+$/, "")}/projects/${encodeURIComponent(discovery.projectId)}` : null;
+  const SortIcon = ({ field }) => {
+    if (sortField !== field) return null;
+    return sortDir === "desc" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiChevronDown, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiChevronUp, { size: 12 });
+  };
+  const sortableHeader = (label, field, extra) => /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+    "th",
+    {
+      style: { ...thStyle, cursor: "pointer", userSelect: "none", ...extra },
+      onClick: () => handleSort(field),
+      children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { style: { display: "inline-flex", alignItems: "center", gap: 4 }, children: [
+        label,
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(SortIcon, { field })
+      ] })
+    }
+  );
+  if (selectedReport) {
+    return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+      DevNotesForm,
+      {
+        pageUrl: selectedReport.page_url,
+        xPosition: selectedReport.x_position,
+        yPosition: selectedReport.y_position,
+        targetSelector: selectedReport.target_selector ?? null,
+        targetRelativeX: selectedReport.target_relative_x ?? null,
+        targetRelativeY: selectedReport.target_relative_y ?? null,
+        existingReport: selectedReport,
+        onSave: () => setSelectedReport(null),
+        onCancel: () => setSelectedReport(null),
+        onArchive: async () => {
+          await updateTask(selectedReport.id, {
+            status: "Closed",
+            resolved_by: selectedReport.resolved_by || user.id
+          });
+          setSelectedReport(null);
+        },
+        onDelete: async () => {
+          await deleteTask(selectedReport.id);
+          setSelectedReport(null);
+        }
+      }
+    );
+  }
+  if (loading && tasks.length === 0 || visibleReportIds === null) {
+    return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { display: "flex", justifyContent: "center", padding: "48px 0" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: "@keyframes devnotes-spin{to{transform:rotate(360deg)}}" }),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+        "div",
+        {
+          style: {
+            width: 24,
+            height: 24,
+            border: "2px solid #d1d5db",
+            borderTopColor: "#4b5563",
+            borderRadius: "50%",
+            animation: "devnotes-spin 0.8s linear infinite"
+          }
+        }
+      )
+    ] });
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { display: "flex", flexDirection: "column", gap: 16 }, children: [
+    forgeProjectUrl && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { style: { display: "flex", alignItems: "center", justifyContent: "flex-end" }, children: forgeProjectUrl && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+      "a",
+      {
+        href: forgeProjectUrl,
+        target: "_blank",
+        rel: "noreferrer",
+        title: "Open project in Forge",
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "5px 10px",
+          borderRadius: 9999,
+          border: "1px solid #e2e8f0",
+          background: "#f8fafc",
+          color: "#334155",
+          fontSize: 12,
+          fontWeight: 500,
+          textDecoration: "none",
+          whiteSpace: "nowrap"
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiExternalLink, { size: 12, style: { color: "#94a3b8" } }),
+          "View in Forge"
+        ]
+      }
+    ) }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+      "div",
+      {
+        style: {
+          display: "grid",
+          gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
+          gap: 8
+        },
+        children: [
+          ["Open", stats.open, "#dc2626"],
+          ["In Progress", stats.inProgress, "#2563eb"],
+          ["Review", stats.needsReview, "#9333ea"],
+          ["Resolved", stats.resolved, "#16a34a"],
+          ["Closed", stats.closed, "#6b7280"],
+          ["Total", stats.total, "#374151"]
+        ].map(([label, count, color]) => /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+          "div",
+          {
+            style: {
+              textAlign: "center",
+              borderRadius: 8,
+              border: "1px solid #f3f4f6",
+              padding: "8px 0"
+            },
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { style: { fontSize: 20, fontWeight: 700, color }, children: count }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { style: { fontSize: 10.5, color: "#6b7280" }, children: label })
+            ]
+          },
+          label
+        ))
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { position: "relative", flex: 1, minWidth: 180 }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+          import_fi10.FiSearch,
+          {
+            size: 14,
+            style: { position: "absolute", left: 10, top: 10, color: "#9ca3af" }
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+          "input",
+          {
+            type: "text",
+            placeholder: "Search tasks...",
+            value: searchQuery,
+            onChange: (e) => setSearchQuery(e.target.value),
+            style: { ...controlStyle, width: "100%", paddingLeft: 32, paddingRight: 12 }
+          }
+        )
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+        "select",
+        {
+          value: filterStatus,
+          onChange: (e) => setFilterStatus(e.target.value),
+          style: controlStyle,
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "all", children: "All Statuses" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Open", children: "Open" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "In Progress", children: "In Progress" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Needs Review", children: "Needs Review" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Resolved", children: "Resolved" })
+          ]
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+        "select",
+        {
+          value: filterSeverity,
+          onChange: (e) => setFilterSeverity(e.target.value),
+          style: controlStyle,
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "all", children: "All Severities" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Critical", children: "Critical" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "High", children: "High" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Medium", children: "Medium" }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "Low", children: "Low" })
+          ]
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+        "button",
+        {
+          type: "button",
+          onClick: () => setShowClosed((v) => !v),
+          style: {
+            padding: "8px 12px",
+            fontSize: 14,
+            borderRadius: 6,
+            cursor: "pointer",
+            border: showClosed ? "1px solid #1f2937" : "1px solid #e5e7eb",
+            background: showClosed ? "#1f2937" : "#ffffff",
+            color: showClosed ? "#ffffff" : "#4b5563"
+          },
+          children: showClosed ? "Show Active" : "Show Closed"
+        }
+      )
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { fontSize: 12, color: "#6b7280" }, children: [
+      filteredReports.length,
+      " of ",
+      showClosed ? stats.closed : stats.total - stats.closed,
+      " ",
+      showClosed ? "closed" : "active",
+      " tasks"
+    ] }),
+    filteredReports.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+      "div",
+      {
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          padding: "48px 0",
+          color: "#9ca3af"
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiAlertTriangle, { size: 32, style: { marginBottom: 12 } }),
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { style: { fontSize: 14, margin: 0, textAlign: "center", maxWidth: 420 }, children: accessibleReports.length === 0 ? "No visible tasks yet. You will only see tasks you own, are assigned to, commented on, or were mentioned in." : "No tasks match your filters." })
+        ]
+      }
+    ) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { style: { border: "1px solid #e5e7eb", borderRadius: 8, overflowX: "auto" }, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("table", { style: { width: "100%", fontSize: 14, borderCollapse: "collapse" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("tr", { style: { background: "#f9fafb" }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("th", { style: thStyle, children: "Title" }),
+        sortableHeader("Status", "status"),
+        sortableHeader("Severity", "severity"),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("th", { style: thStyle, children: "Page" }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("th", { style: thStyle, children: "Assigned" }),
+        sortableHeader("Freshness", "stale"),
+        sortableHeader("Date", "created_at")
+      ] }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("tbody", { children: filteredReports.map((report) => {
+        const unread = unreadCounts[report.id] || 0;
+        const stale = getStaleMeta(report);
+        return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+          "tr",
+          {
+            style: { cursor: "pointer" },
+            onClick: () => setSelectedReport(report),
+            onMouseEnter: (e) => {
+              e.currentTarget.style.background = "#f9fafb";
+            },
+            onMouseLeave: (e) => {
+              e.currentTarget.style.background = "";
+            },
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("td", { style: { ...tdStyle, maxWidth: 280 }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8 }, children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                    "span",
+                    {
+                      style: {
+                        fontWeight: 500,
+                        color: "#111827",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap"
+                      },
+                      children: report.title
+                    }
+                  ),
+                  unread > 0 && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                    "span",
+                    {
+                      style: pill({
+                        background: "#f3e8ff",
+                        color: "#7e22ce",
+                        fontSize: 10,
+                        fontWeight: 700,
+                        minWidth: 18,
+                        textAlign: "center",
+                        padding: "0 6px"
+                      }),
+                      children: unread
+                    }
+                  ),
+                  stale.isStale && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                    "span",
+                    {
+                      style: {
+                        ...pill({ background: "#fef3c7", color: "#92400e", fontSize: 10, fontWeight: 600 }),
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4
+                      },
+                      children: [
+                        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiClock, { size: 10 }),
+                        "Stale ",
+                        stale.ageDays,
+                        "d"
+                      ]
+                    }
+                  )
+                ] }),
+                report.types.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { style: { display: "flex", gap: 4, marginTop: 2 }, children: report.types.slice(0, 2).map((t) => /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  "span",
+                  {
+                    style: {
+                      fontSize: 9.6,
+                      padding: "2px 6px",
+                      borderRadius: 4,
+                      background: "#f3f4f6",
+                      color: "#6b7280"
+                    },
+                    children: t
+                  },
+                  t
+                )) })
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { style: pill(STATUS_STYLES[report.status] || { background: "#f3f4f6", color: "#4b5563" }), children: report.status }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { style: pill(SEVERITY_STYLES[report.severity] || { background: "#f3f4f6", color: "#4b5563" }), children: report.severity }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#6b7280" }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  "span",
+                  {
+                    style: {
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      maxWidth: 140
+                    },
+                    children: getPageLabel(report.page_url)
+                  }
+                ),
+                onNavigateToPage && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    title: "Go to page",
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      onNavigateToPage(report.page_url, report.id);
+                    },
+                    style: {
+                      flexShrink: 0,
+                      padding: 2,
+                      borderRadius: 4,
+                      border: "none",
+                      background: "transparent",
+                      color: "#9ca3af",
+                      cursor: "pointer",
+                      display: "inline-flex"
+                    },
+                    children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiExternalLink, { size: 12 })
+                  }
+                )
+              ] }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: { ...tdStyle, fontSize: 12, color: "#6b7280" }, children: getProfileName(report.assigned_to) || "\u2014" }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: tdStyle, children: stale.isStale ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                "span",
+                {
+                  style: {
+                    ...pill({ background: "#fef3c7", color: "#92400e" }),
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4
+                  },
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_fi10.FiClock, { size: 11 }),
+                    stale.ageDays,
+                    "d stale"
+                  ]
+                }
+              ) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { style: pill({ background: "#ecfdf5", color: "#047857" }), children: "Fresh" }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("td", { style: { ...tdStyle, fontSize: 12, color: "#6b7280", whiteSpace: "nowrap" }, children: formatDate(report.created_at) })
+            ]
+          },
+          report.id
+        );
+      }) })
+    ] }) })
+  ] });
+}
+
 // src/hooks/useTaskListData.ts
-var import_react7 = require("react");
+var import_react13 = require("react");
 var STALE_DAYS = 7;
 var MS_PER_DAY = 24 * 60 * 60 * 1e3;
 function useTaskListData() {
@@ -4632,15 +6885,15 @@ function useTaskListData() {
     user,
     appLinkStatus
   } = useDevNotes();
-  const [searchQuery, setSearchQuery] = (0, import_react7.useState)("");
-  const [filterStatus, setFilterStatus] = (0, import_react7.useState)("all");
-  const [filterSeverity, setFilterSeverity] = (0, import_react7.useState)("all");
-  const [showClosed, setShowClosed] = (0, import_react7.useState)(false);
-  const [selectedReport, setSelectedReport] = (0, import_react7.useState)(null);
-  const [sortField, setSortField] = (0, import_react7.useState)("stale");
-  const [sortDir, setSortDir] = (0, import_react7.useState)("desc");
-  const [visibleReportIds, setVisibleReportIds] = (0, import_react7.useState)(null);
-  (0, import_react7.useEffect)(() => {
+  const [searchQuery, setSearchQuery] = (0, import_react13.useState)("");
+  const [filterStatus, setFilterStatus] = (0, import_react13.useState)("all");
+  const [filterSeverity, setFilterSeverity] = (0, import_react13.useState)("all");
+  const [showClosed, setShowClosed] = (0, import_react13.useState)(false);
+  const [selectedReport, setSelectedReport] = (0, import_react13.useState)(null);
+  const [sortField, setSortField] = (0, import_react13.useState)("stale");
+  const [sortDir, setSortDir] = (0, import_react13.useState)("desc");
+  const [visibleReportIds, setVisibleReportIds] = (0, import_react13.useState)(null);
+  (0, import_react13.useEffect)(() => {
     setVisibleReportIds(new Set(tasks.map((report) => report.id)));
   }, [tasks]);
   const getStaleMeta = (report) => {
@@ -4655,7 +6908,7 @@ function useTaskListData() {
       ageDays
     };
   };
-  const stats = (0, import_react7.useMemo)(() => ({
+  const stats = (0, import_react13.useMemo)(() => ({
     total: (visibleReportIds ? tasks.filter((r) => visibleReportIds.has(r.id)) : []).length,
     open: (visibleReportIds ? tasks.filter((r) => visibleReportIds.has(r.id) && r.status === "Open") : []).length,
     inProgress: (visibleReportIds ? tasks.filter((r) => visibleReportIds.has(r.id) && r.status === "In Progress") : []).length,
@@ -4663,11 +6916,11 @@ function useTaskListData() {
     resolved: (visibleReportIds ? tasks.filter((r) => visibleReportIds.has(r.id) && r.status === "Resolved") : []).length,
     closed: (visibleReportIds ? tasks.filter((r) => visibleReportIds.has(r.id) && r.status === "Closed") : []).length
   }), [tasks, visibleReportIds]);
-  const accessibleReports = (0, import_react7.useMemo)(
+  const accessibleReports = (0, import_react13.useMemo)(
     () => visibleReportIds ? tasks.filter((report) => visibleReportIds.has(report.id)) : [],
     [tasks, visibleReportIds]
   );
-  const filteredReports = (0, import_react7.useMemo)(() => {
+  const filteredReports = (0, import_react13.useMemo)(() => {
     const severityOrder = { Critical: 0, High: 1, Medium: 2, Low: 3 };
     const statusOrder = { Open: 0, "In Progress": 1, "Needs Review": 2, Resolved: 3, Closed: 4 };
     return accessibleReports.filter((r) => {
@@ -4766,102 +7019,590 @@ function useTaskListData() {
   };
 }
 
+// src/DevNotesPanel.tsx
+var import_jsx_runtime14 = require("react/jsx-runtime");
+var TABS = [
+  { id: "report", label: "Report" },
+  { id: "tasks", label: "Tasks" },
+  { id: "about", label: "About" },
+  { id: "settings", label: "Settings" }
+];
+var FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]';
+function DevNotesPanel({
+  onClose,
+  onSettings,
+  onNavigateToPage,
+  launcherMoved,
+  onResetLauncher
+}) {
+  const [tab, setTab] = (0, import_react14.useState)("report");
+  const taskData = useTaskListData();
+  const { selectedReport, setSelectedReport } = taskData;
+  const panelRef = (0, import_react14.useRef)(null);
+  const tabRefs = (0, import_react14.useRef)({});
+  const id = (0, import_react14.useId)();
+  const reportOpen = tab === "tasks" && selectedReport !== null;
+  const dismiss = () => reportOpen ? setSelectedReport(null) : onClose();
+  const dismissRef = (0, import_react14.useRef)(dismiss);
+  dismissRef.current = dismiss;
+  (0, import_react14.useEffect)(() => {
+    tabRefs.current.report?.focus({ preventScroll: true });
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) dismissRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+  const keepFocusInside = (event) => {
+    if (event.key !== "Tab" || !panelRef.current) return;
+    const items = Array.from(panelRef.current.querySelectorAll(FOCUSABLE)).filter(
+      (item) => item.tabIndex >= 0
+    );
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey ? active === first : active === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+  const onTabKeyDown = (event) => {
+    const index = TABS.findIndex((item) => item.id === tab);
+    const target = {
+      ArrowRight: (index + 1) % TABS.length,
+      ArrowLeft: (index - 1 + TABS.length) % TABS.length,
+      Home: 0,
+      End: TABS.length - 1
+    }[event.key];
+    if (target === void 0) return;
+    event.preventDefault();
+    setTab(TABS[target].id);
+    tabRefs.current[TABS[target].id]?.focus();
+  };
+  const navigate = onNavigateToPage && ((pageUrl, reportId) => {
+    onClose();
+    onNavigateToPage(pageUrl, reportId);
+  });
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+    "div",
+    {
+      "data-devnotes-ui": true,
+      "data-devnotes-panel": true,
+      onKeyDown: keepFocusInside,
+      style: {
+        position: "absolute",
+        inset: 0,
+        // Above markers, whose z-index follows the host element they point at.
+        zIndex: 2147483e3,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 16,
+        boxSizing: "border-box",
+        pointerEvents: "auto"
+      },
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+          "div",
+          {
+            "data-devnotes-backdrop": true,
+            style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.4)" },
+            onClick: dismiss
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+          "div",
+          {
+            ref: panelRef,
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-labelledby": `${id}-title`,
+            style: {
+              position: "relative",
+              display: "flex",
+              flexDirection: "column",
+              width: "100%",
+              maxWidth: 960,
+              height: 720,
+              maxHeight: "100%",
+              boxSizing: "border-box",
+              overflow: "hidden",
+              borderRadius: 12,
+              background: "#ffffff",
+              color: "#1f2937",
+              colorScheme: "light",
+              boxShadow: "0 25px 50px -12px rgba(0,0,0,0.45)"
+            },
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "12px 12px 4px 20px"
+                  },
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                      "h2",
+                      {
+                        id: `${id}-title`,
+                        style: { margin: 0, fontSize: 17, fontWeight: 600, color: "#111827" },
+                        children: "DevNotes"
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: onClose,
+                        "aria-label": "Close",
+                        style: {
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          width: 36,
+                          height: 36,
+                          padding: 0,
+                          border: "none",
+                          borderRadius: 8,
+                          background: "transparent",
+                          color: "#4b5563",
+                          cursor: "pointer"
+                        },
+                        children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiX, { size: 18 })
+                      }
+                    )
+                  ]
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                "div",
+                {
+                  role: "tablist",
+                  "aria-label": "DevNotes sections",
+                  onKeyDown: onTabKeyDown,
+                  style: {
+                    display: "flex",
+                    flexShrink: 0,
+                    gap: 4,
+                    padding: "0 12px",
+                    borderBottom: "1px solid #e5e7eb"
+                  },
+                  children: TABS.map((item) => {
+                    const selected = item.id === tab;
+                    return /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                      "button",
+                      {
+                        ref: (element) => {
+                          tabRefs.current[item.id] = element;
+                        },
+                        type: "button",
+                        role: "tab",
+                        id: `${id}-tab-${item.id}`,
+                        "aria-selected": selected,
+                        "aria-controls": selected ? `${id}-panel` : void 0,
+                        tabIndex: selected ? 0 : -1,
+                        onClick: () => setTab(item.id),
+                        style: {
+                          minHeight: 40,
+                          padding: "8px 10px",
+                          border: "none",
+                          borderBottom: `2px solid ${selected ? "#1d4ed8" : "transparent"}`,
+                          borderRadius: 0,
+                          background: "transparent",
+                          color: selected ? "#1d4ed8" : "#4b5563",
+                          fontSize: 14,
+                          fontWeight: 500,
+                          cursor: "pointer"
+                        },
+                        children: item.label
+                      },
+                      item.id
+                    );
+                  })
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+                "div",
+                {
+                  role: "tabpanel",
+                  id: `${id}-panel`,
+                  "aria-labelledby": `${id}-tab-${tab}`,
+                  tabIndex: 0,
+                  style: {
+                    flex: 1,
+                    minHeight: 0,
+                    overflowY: "auto",
+                    overscrollBehavior: "contain",
+                    padding: 20,
+                    boxSizing: "border-box"
+                  },
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(DevNotesForgeBanner, { style: { marginBottom: 16 } }),
+                    tab === "report" && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(ReportTab, { onClose }),
+                    tab === "tasks" && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(DevNotesTaskListContent, { data: taskData, onNavigateToPage: navigate }),
+                    tab === "about" && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(DevNotesAbout, {}),
+                    tab === "settings" && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                      SettingsTab,
+                      {
+                        launcherMoved,
+                        onResetLauncher,
+                        onSettings: onSettings && (() => {
+                          onClose();
+                          onSettings();
+                        })
+                      }
+                    )
+                  ]
+                }
+              )
+            ]
+          }
+        )
+      ]
+    }
+  );
+}
+function ReportTab({ onClose }) {
+  const {
+    setIsEnabled,
+    canRecordUserStory,
+    isRecordingStory,
+    startUserStoryRecording,
+    stopUserStoryRecording
+  } = useDevNotes();
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { maxWidth: 560 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h3", { style: panelHeadingStyle, children: "Report something on this page" }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { style: panelTextStyle, children: "Report a bug, ask for a change, suggest a feature or leave general feedback. Click the spot it is about, then click the marker to write the details." }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+      "button",
+      {
+        type: "button",
+        style: panelPrimaryButtonStyle,
+        onClick: () => {
+          onClose();
+          setIsEnabled(true);
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiMapPin, { size: 16 }),
+          " Place a marker"
+        ]
+      }
+    ),
+    canRecordUserStory && /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { marginTop: 28 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h3", { style: panelHeadingStyle, children: "Record a user story" }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { style: panelTextStyle, children: "Turns what you click, type and open into test steps. Text you enter is recorded, except in password fields. You review the steps before saving." }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+        "button",
+        {
+          type: "button",
+          style: panelButtonStyle,
+          onClick: () => {
+            onClose();
+            if (isRecordingStory) stopUserStoryRecording();
+            else startUserStoryRecording();
+          },
+          children: [
+            isRecordingStory ? /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiSquare, { size: 16 }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiVideo, { size: 16 }),
+            isRecordingStory ? "Stop recording" : "Start recording"
+          ]
+        }
+      )
+    ] })
+  ] });
+}
+function SettingsTab({
+  launcherMoved,
+  onResetLauncher,
+  onSettings
+}) {
+  const {
+    showTasksAlways,
+    setShowTasksAlways,
+    hideResolvedClosed,
+    setHideResolvedClosed,
+    showStepDots,
+    setShowStepDots
+  } = useDevNotes();
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { maxWidth: 560, display: "flex", flexDirection: "column", gap: 28 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h3", { style: panelHeadingStyle, children: "Markers" }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Toggle, { label: "Show Tasks Always", on: showTasksAlways, onChange: setShowTasksAlways }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+        Toggle,
+        {
+          label: "Hide Resolved/Closed",
+          on: hideResolvedClosed,
+          onChange: setHideResolvedClosed
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Toggle, { label: "Show Step Dots", on: showStepDots, onChange: setShowStepDots })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("section", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h3", { style: panelHeadingStyle, children: "Launcher position" }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { style: panelTextStyle, children: launcherMoved ? "You moved the DevNotes icon. This browser remembers where." : "The DevNotes icon is in the lower left. Drag its handle to move it." }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+        "button",
+        {
+          type: "button",
+          disabled: !launcherMoved,
+          onClick: onResetLauncher,
+          style: {
+            ...panelButtonStyle,
+            ...launcherMoved ? {} : { opacity: 0.5, cursor: "not-allowed" }
+          },
+          children: "Reset to lower left"
+        }
+      )
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Connections, {}),
+    onSettings && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("section", { children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { type: "button", style: panelButtonStyle, onClick: onSettings, children: "More settings" }) })
+  ] });
+}
+function Toggle({
+  label,
+  on,
+  onChange
+}) {
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+    "button",
+    {
+      type: "button",
+      role: "switch",
+      "aria-checked": on,
+      onClick: () => onChange(!on),
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        width: "100%",
+        minHeight: 40,
+        padding: "4px 0",
+        border: "none",
+        background: "transparent",
+        color: "#1f2937",
+        fontSize: 14,
+        textAlign: "left",
+        cursor: "pointer"
+      },
+      children: [
+        label,
+        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { "aria-hidden": "true", style: menuSwitchStyle(on, "#15803d"), children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { style: menuKnobStyle(on) }) })
+      ]
+    }
+  );
+}
+function Connections() {
+  const {
+    adapter,
+    appLinkStatus,
+    capabilities,
+    forgeStatus,
+    refreshAppLinkStatus,
+    refreshCapabilities,
+    role
+  } = useDevNotes();
+  const [confirming, setConfirming] = (0, import_react14.useState)(false);
+  const [unlinkError, setUnlinkError] = (0, import_react14.useState)(null);
+  const forge = (() => {
+    if (forgeStatus?.connected === false) {
+      return { connected: false, detail: "The server cannot reach Focus: Forge." };
+    }
+    if (!appLinkStatus) {
+      return { connected: false, detail: "The connection could not be checked." };
+    }
+    if (!appLinkStatus.linked) {
+      return { connected: false, detail: "Not configured. Reports cannot be saved yet." };
+    }
+    if (appLinkStatus.projectMatched === false) {
+      return {
+        connected: false,
+        detail: `A credential is set, but the project${appLinkStatus.projectName ? ` "${appLinkStatus.projectName}"` : ""} was not found.`
+      };
+    }
+    return {
+      connected: true,
+      detail: appLinkStatus.projectName ? `Connected. Reports go to "${appLinkStatus.projectName}".` : "Connected."
+    };
+  })();
+  const storage = capabilities.attachmentStorage;
+  const shareConnected = storage?.provider === "snap-shoot-share" && storage.configured;
+  const shareDetail = shareConnected ? "Connected. Screenshots and recordings are stored here." : storage?.configured ? "Not configured. This app stores screenshots and recordings somewhere else." : capabilities.attachments ? "Unknown. The server does not say where it stores screenshots and recordings." : "Not configured. Screenshots and recordings are turned off.";
+  const canUnlink = role === "admin" && capabilities.appLink && capabilities.appLinkManagedBy !== "server" && appLinkStatus?.linked === true;
+  const unlink = async () => {
+    setConfirming(false);
+    setUnlinkError(null);
+    try {
+      await adapter.unlinkApp();
+      await refreshAppLinkStatus();
+    } catch (error) {
+      setUnlinkError(error instanceof Error ? error.message : "Could not unlink.");
+    }
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("section", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h3", { style: panelHeadingStyle, children: "Connections" }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(Connection, { name: "Focus: Forge", connected: forge.connected, detail: forge.detail, children: [
+      canUnlink && (confirming ? /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { type: "button", style: panelButtonStyle, onClick: unlink, children: "Unlink Focus: Forge" }),
+        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { type: "button", style: panelButtonStyle, onClick: () => setConfirming(false), children: "Keep it" })
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { type: "button", style: panelButtonStyle, onClick: () => setConfirming(true), children: "Unlink" })),
+      unlinkError && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { role: "alert", style: { ...panelTextStyle, color: "#b91c1c", margin: "8px 0 0" }, children: unlinkError })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Connection, { name: "Snap Shoot Share", connected: shareConnected, detail: shareDetail }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { style: { ...panelTextStyle, marginTop: 12 }, children: "Credentials for both are set on the server by a developer. They are never entered here." }),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      "button",
+      {
+        type: "button",
+        style: panelButtonStyle,
+        onClick: () => {
+          void refreshCapabilities();
+          void refreshAppLinkStatus();
+        },
+        children: "Check again"
+      }
+    )
+  ] });
+}
+var connectionDetailStyle = { ...panelTextStyle, margin: "2px 0 8px" };
+function Connection({
+  name,
+  connected,
+  detail,
+  children
+}) {
+  const Icon = connected ? import_fi11.FiCheckCircle : import_fi11.FiCircle;
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { display: "flex", gap: 10, padding: "8px 0" }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      Icon,
+      {
+        size: 18,
+        "aria-hidden": "true",
+        color: connected ? "#15803d" : "#6b7280",
+        style: { flexShrink: 0, marginTop: 1 }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { style: { minWidth: 0 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { style: { fontSize: 14, fontWeight: 600, color: "#111827" }, children: name }),
+      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { style: connectionDetailStyle, children: detail }),
+      children
+    ] })
+  ] });
+}
+
+// src/internal/devWarn.ts
+var warned = /* @__PURE__ */ new Set();
+function isDevelopment() {
+  try {
+    return process.env.NODE_ENV !== "production";
+  } catch {
+    return false;
+  }
+}
+function warnOnce(key, message) {
+  if (warned.has(key) || !isDevelopment()) return;
+  warned.add(key);
+  console.warn(`[DevNotes] ${message}`);
+}
+
+// src/DevNotesButton.tsx
+var import_jsx_runtime15 = require("react/jsx-runtime");
+function DevNotesButton({
+  position,
+  onSettings,
+  icon,
+  openReportId,
+  onOpenReportClose,
+  onNavigateToPage
+}) {
+  const { dotContainer, role, isEnabled, setIsEnabled, storagePrefix } = useDevNotes();
+  const [panelOpen, setPanelOpen] = (0, import_react15.useState)(false);
+  const [moved, setMoved] = (0, import_react15.useState)(
+    () => readLauncherPosition(storagePrefix)
+  );
+  const buttonRef = (0, import_react15.useRef)(null);
+  (0, import_react15.useEffect)(() => {
+    if (!position || position === "bottom-left") return;
+    warnOnce(
+      "launcher-position",
+      `position="${position}" is ignored: the launcher always starts in the lower left. Remove the prop.`
+    );
+  }, [position]);
+  const handleMove = (0, import_react15.useCallback)(
+    (next, settled) => {
+      setMoved(next);
+      if (settled) storeLauncherPosition(storagePrefix, next);
+    },
+    [storagePrefix]
+  );
+  const resetPosition = (0, import_react15.useCallback)(() => {
+    setMoved(null);
+    storeLauncherPosition(storagePrefix, null);
+  }, [storagePrefix]);
+  const closePanel = (0, import_react15.useCallback)(() => {
+    setPanelOpen(false);
+    buttonRef.current?.focus({ preventScroll: true });
+  }, []);
+  const handleActivate = () => {
+    if (isEnabled) setIsEnabled(false);
+    else setPanelOpen(true);
+  };
+  if (role === "none") return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)(import_jsx_runtime15.Fragment, { children: [
+    dotContainer && (0, import_react_dom3.createPortal)(
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)(import_jsx_runtime15.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+          DevNotesLauncher,
+          {
+            buttonRef,
+            icon,
+            panelOpen,
+            position: moved ?? DEFAULT_LAUNCHER_POSITION,
+            onMove: handleMove,
+            onActivate: handleActivate
+          }
+        ),
+        panelOpen && /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+          DevNotesPanel,
+          {
+            onClose: closePanel,
+            onSettings,
+            onNavigateToPage,
+            launcherMoved: moved !== null,
+            onResetLauncher: resetPosition
+          }
+        )
+      ] }),
+      dotContainer
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(DevNotesOverlay, { openReportId, onOpenReportClose })
+  ] });
+}
+
+// src/DevNotesMenu.tsx
+var import_react17 = require("react");
+var import_fi13 = require("react-icons/fi");
+
 // src/DevNotesTaskListModal.tsx
-var import_jsx_runtime7 = require("react/jsx-runtime");
-var STATUS_STYLES = {
-  Open: { background: "#fee2e2", color: "#b91c1c" },
-  "In Progress": { background: "#dbeafe", color: "#1d4ed8" },
-  "Needs Review": { background: "#f3e8ff", color: "#7e22ce" },
-  Resolved: { background: "#dcfce7", color: "#15803d" },
-  Closed: { background: "#f3f4f6", color: "#4b5563" }
-};
-var SEVERITY_STYLES = {
-  Critical: { background: "#ef4444", color: "#ffffff" },
-  High: { background: "#ffedd5", color: "#c2410c" },
-  Medium: { background: "#fef9c3", color: "#a16207" },
-  Low: { background: "#f3f4f6", color: "#4b5563" }
-};
-var pill = (extra) => ({
-  display: "inline-block",
-  padding: "2px 8px",
-  borderRadius: 9999,
-  fontSize: 12,
-  fontWeight: 500,
-  whiteSpace: "nowrap",
-  ...extra
-});
-var thStyle = {
-  padding: "8px 12px",
-  fontWeight: 500,
-  fontSize: 11,
-  textTransform: "uppercase",
-  letterSpacing: "0.05em",
-  color: "#6b7280",
-  textAlign: "left"
-};
-var tdStyle = {
-  padding: "10px 12px",
-  borderTop: "1px solid #f3f4f6",
-  verticalAlign: "top"
-};
-var controlStyle = {
-  padding: "8px 8px",
-  fontSize: 14,
-  border: "1px solid #e5e7eb",
-  borderRadius: 6,
-  background: "#ffffff",
-  color: "#111827",
-  outline: "none",
-  boxSizing: "border-box"
-};
+var import_react16 = require("react");
+var import_fi12 = require("react-icons/fi");
+var import_jsx_runtime16 = require("react/jsx-runtime");
 function DevNotesTaskListModal({
   open,
   onClose,
   onNavigateToPage,
   title = "All Tasks"
 }) {
-  const {
-    loading,
-    unreadCounts,
-    deleteTask,
-    updateTask,
-    user,
-    visibleReportIds,
-    stats,
-    accessibleReports,
-    filteredReports,
-    searchQuery,
-    setSearchQuery,
-    filterStatus,
-    setFilterStatus,
-    filterSeverity,
-    setFilterSeverity,
-    showClosed,
-    setShowClosed,
-    sortField,
-    sortDir,
-    handleSort,
-    selectedReport,
-    setSelectedReport,
-    getStaleMeta,
-    getProfileName,
-    getPageLabel,
-    formatDate,
-    tasks,
-    appLinkStatus
-  } = useTaskListData();
-  const forgeProjectUrl = (() => {
-    const discovery = appLinkStatus?.projectDiscovery;
-    const baseUrl = discovery?.baseUrl?.trim();
-    const projectId = discovery?.projectId;
-    if (!baseUrl || !projectId) return null;
-    return `${baseUrl.replace(/\/+$/, "")}/projects/${encodeURIComponent(projectId)}`;
-  })();
-  const panelRef = (0, import_react8.useRef)(null);
-  const dragStateRef = (0, import_react8.useRef)(null);
-  const [pos, setPos] = (0, import_react8.useState)(null);
-  const [minimized, setMinimized] = (0, import_react8.useState)(false);
-  const clampPos = (0, import_react8.useCallback)((p) => {
+  const data = useTaskListData();
+  const { selectedReport, setSelectedReport } = data;
+  const panelRef = (0, import_react16.useRef)(null);
+  const dragStateRef = (0, import_react16.useRef)(null);
+  const [pos, setPos] = (0, import_react16.useState)(null);
+  const [minimized, setMinimized] = (0, import_react16.useState)(false);
+  const clampPos = (0, import_react16.useCallback)((p) => {
     if (typeof window === "undefined") return p;
     const w = panelRef.current?.offsetWidth ?? 0;
     const h = panelRef.current?.offsetHeight ?? 0;
@@ -4870,7 +7611,7 @@ function DevNotesTaskListModal({
       y: Math.min(Math.max(p.y, 8), Math.max(8, window.innerHeight - h - 8))
     };
   }, []);
-  const onBarPointerDown = (0, import_react8.useCallback)((e) => {
+  const onBarPointerDown = (0, import_react16.useCallback)((e) => {
     if (e.button !== 0) return;
     if (e.target.closest("button, a")) return;
     const rect = panelRef.current?.getBoundingClientRect();
@@ -4887,7 +7628,7 @@ function DevNotesTaskListModal({
     }
     e.preventDefault();
   }, []);
-  const onBarPointerMove = (0, import_react8.useCallback)(
+  const onBarPointerMove = (0, import_react16.useCallback)(
     (e) => {
       const st = dragStateRef.current;
       if (!st || e.pointerId !== st.pointerId) return;
@@ -4900,7 +7641,7 @@ function DevNotesTaskListModal({
     },
     [clampPos]
   );
-  const onBarPointerEnd = (0, import_react8.useCallback)((e) => {
+  const onBarPointerEnd = (0, import_react16.useCallback)((e) => {
     const st = dragStateRef.current;
     if (!st || e.pointerId !== st.pointerId) return;
     try {
@@ -4909,12 +7650,12 @@ function DevNotesTaskListModal({
     }
     dragStateRef.current = null;
   }, []);
-  (0, import_react8.useEffect)(() => {
+  (0, import_react16.useEffect)(() => {
     if (open) {
       setMinimized(false);
     }
   }, [open]);
-  (0, import_react8.useEffect)(() => {
+  (0, import_react16.useEffect)(() => {
     if (!open) return void 0;
     const onKeyDown = (e) => {
       if (e.key === "Escape") {
@@ -4929,369 +7670,6 @@ function DevNotesTaskListModal({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose, selectedReport, setSelectedReport]);
   if (!open) return null;
-  const SortIcon = ({ field }) => {
-    if (sortField !== field) return null;
-    return sortDir === "desc" ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiChevronDown, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiChevronUp, { size: 12 });
-  };
-  const sortableHeader = (label, field, extra) => /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-    "th",
-    {
-      style: { ...thStyle, cursor: "pointer", userSelect: "none", ...extra },
-      onClick: () => handleSort(field),
-      children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { style: { display: "inline-flex", alignItems: "center", gap: 4 }, children: [
-        label,
-        " ",
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(SortIcon, { field })
-      ] })
-    }
-  );
-  const renderBody = () => {
-    if (selectedReport) {
-      return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-        DevNotesForm,
-        {
-          pageUrl: selectedReport.page_url,
-          xPosition: selectedReport.x_position,
-          yPosition: selectedReport.y_position,
-          targetSelector: selectedReport.target_selector ?? null,
-          targetRelativeX: selectedReport.target_relative_x ?? null,
-          targetRelativeY: selectedReport.target_relative_y ?? null,
-          existingReport: selectedReport,
-          onSave: () => setSelectedReport(null),
-          onCancel: () => setSelectedReport(null),
-          onArchive: async () => {
-            await updateTask(selectedReport.id, {
-              status: "Closed",
-              resolved_by: selectedReport.resolved_by || user.id
-            });
-            setSelectedReport(null);
-          },
-          onDelete: async () => {
-            await deleteTask(selectedReport.id);
-            setSelectedReport(null);
-          }
-        }
-      );
-    }
-    if (loading && tasks.length === 0 || visibleReportIds === null) {
-      return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { display: "flex", justifyContent: "center", padding: "48px 0" }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-        "div",
-        {
-          style: {
-            width: 24,
-            height: 24,
-            border: "2px solid #d1d5db",
-            borderTopColor: "#4b5563",
-            borderRadius: "50%",
-            animation: "devnotes-spin 0.8s linear infinite"
-          }
-        }
-      ) });
-    }
-    return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { display: "flex", flexDirection: "column", gap: 16 }, children: [
-      forgeProjectUrl && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { display: "flex", alignItems: "center", justifyContent: "flex-end" }, children: forgeProjectUrl && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-        "a",
-        {
-          href: forgeProjectUrl,
-          target: "_blank",
-          rel: "noreferrer",
-          title: "Open project in Forge",
-          style: {
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "5px 10px",
-            borderRadius: 9999,
-            border: "1px solid #e2e8f0",
-            background: "#f8fafc",
-            color: "#334155",
-            fontSize: 12,
-            fontWeight: 500,
-            textDecoration: "none",
-            whiteSpace: "nowrap"
-          },
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiExternalLink, { size: 12, style: { color: "#94a3b8" } }),
-            "View in Forge"
-          ]
-        }
-      ) }),
-      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-        "div",
-        {
-          style: {
-            display: "grid",
-            gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
-            gap: 8
-          },
-          children: [
-            ["Open", stats.open, "#dc2626"],
-            ["In Progress", stats.inProgress, "#2563eb"],
-            ["Review", stats.needsReview, "#9333ea"],
-            ["Resolved", stats.resolved, "#16a34a"],
-            ["Closed", stats.closed, "#6b7280"],
-            ["Total", stats.total, "#374151"]
-          ].map(([label, count, color]) => /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-            "div",
-            {
-              style: {
-                textAlign: "center",
-                borderRadius: 8,
-                border: "1px solid #f3f4f6",
-                padding: "8px 0"
-              },
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { fontSize: 20, fontWeight: 700, color }, children: count }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { fontSize: 10.5, color: "#6b7280" }, children: label })
-              ]
-            },
-            label
-          ))
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 }, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { position: "relative", flex: 1, minWidth: 180 }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-            import_fi6.FiSearch,
-            {
-              size: 14,
-              style: { position: "absolute", left: 10, top: 10, color: "#9ca3af" }
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-            "input",
-            {
-              type: "text",
-              placeholder: "Search tasks...",
-              value: searchQuery,
-              onChange: (e) => setSearchQuery(e.target.value),
-              style: { ...controlStyle, width: "100%", paddingLeft: 32, paddingRight: 12 }
-            }
-          )
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-          "select",
-          {
-            value: filterStatus,
-            onChange: (e) => setFilterStatus(e.target.value),
-            style: controlStyle,
-            children: [
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "all", children: "All Statuses" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Open", children: "Open" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "In Progress", children: "In Progress" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Needs Review", children: "Needs Review" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Resolved", children: "Resolved" })
-            ]
-          }
-        ),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-          "select",
-          {
-            value: filterSeverity,
-            onChange: (e) => setFilterSeverity(e.target.value),
-            style: controlStyle,
-            children: [
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "all", children: "All Severities" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Critical", children: "Critical" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "High", children: "High" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Medium", children: "Medium" }),
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("option", { value: "Low", children: "Low" })
-            ]
-          }
-        ),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-          "button",
-          {
-            type: "button",
-            onClick: () => setShowClosed((v) => !v),
-            style: {
-              padding: "8px 12px",
-              fontSize: 14,
-              borderRadius: 6,
-              cursor: "pointer",
-              border: showClosed ? "1px solid #1f2937" : "1px solid #e5e7eb",
-              background: showClosed ? "#1f2937" : "#ffffff",
-              color: showClosed ? "#ffffff" : "#4b5563"
-            },
-            children: showClosed ? "Show Active" : "Show Closed"
-          }
-        )
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { fontSize: 12, color: "#6b7280" }, children: [
-        filteredReports.length,
-        " of ",
-        showClosed ? stats.closed : stats.total - stats.closed,
-        " ",
-        showClosed ? "closed" : "active",
-        " tasks"
-      ] }),
-      filteredReports.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-        "div",
-        {
-          style: {
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            padding: "48px 0",
-            color: "#9ca3af"
-          },
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiAlertTriangle, { size: 32, style: { marginBottom: 12 } }),
-            /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { style: { fontSize: 14, margin: 0, textAlign: "center", maxWidth: 420 }, children: accessibleReports.length === 0 ? "No visible tasks yet. You will only see tasks you own, are assigned to, commented on, or were mentioned in." : "No tasks match your filters." })
-          ]
-        }
-      ) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden" }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("table", { style: { width: "100%", fontSize: 14, borderCollapse: "collapse" }, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("tr", { style: { background: "#f9fafb" }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("th", { style: thStyle, children: "Title" }),
-          sortableHeader("Status", "status"),
-          sortableHeader("Severity", "severity"),
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("th", { style: thStyle, children: "Page" }),
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("th", { style: thStyle, children: "Assigned" }),
-          sortableHeader("Freshness", "stale"),
-          sortableHeader("Date", "created_at")
-        ] }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("tbody", { children: filteredReports.map((report) => {
-          const unread = unreadCounts[report.id] || 0;
-          const stale = getStaleMeta(report);
-          return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-            "tr",
-            {
-              style: { cursor: "pointer" },
-              onClick: () => setSelectedReport(report),
-              onMouseEnter: (e) => {
-                e.currentTarget.style.background = "#f9fafb";
-              },
-              onMouseLeave: (e) => {
-                e.currentTarget.style.background = "";
-              },
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("td", { style: { ...tdStyle, maxWidth: 280 }, children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8 }, children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-                      "span",
-                      {
-                        style: {
-                          fontWeight: 500,
-                          color: "#111827",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap"
-                        },
-                        children: report.title
-                      }
-                    ),
-                    unread > 0 && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-                      "span",
-                      {
-                        style: pill({
-                          background: "#f3e8ff",
-                          color: "#7e22ce",
-                          fontSize: 10,
-                          fontWeight: 700,
-                          minWidth: 18,
-                          textAlign: "center",
-                          padding: "0 6px"
-                        }),
-                        children: unread
-                      }
-                    ),
-                    stale.isStale && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-                      "span",
-                      {
-                        style: {
-                          ...pill({ background: "#fef3c7", color: "#92400e", fontSize: 10, fontWeight: 600 }),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4
-                        },
-                        children: [
-                          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiClock, { size: 10 }),
-                          "Stale ",
-                          stale.ageDays,
-                          "d"
-                        ]
-                      }
-                    )
-                  ] }),
-                  report.types.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { display: "flex", gap: 4, marginTop: 2 }, children: report.types.slice(0, 2).map((t) => /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-                    "span",
-                    {
-                      style: {
-                        fontSize: 9.6,
-                        padding: "2px 6px",
-                        borderRadius: 4,
-                        background: "#f3f4f6",
-                        color: "#6b7280"
-                      },
-                      children: t
-                    },
-                    t
-                  )) })
-                ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { style: pill(STATUS_STYLES[report.status] || { background: "#f3f4f6", color: "#4b5563" }), children: report.status }) }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { style: pill(SEVERITY_STYLES[report.severity] || { background: "#f3f4f6", color: "#4b5563" }), children: report.severity }) }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: tdStyle, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#6b7280" }, children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-                    "span",
-                    {
-                      style: {
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        maxWidth: 140
-                      },
-                      children: getPageLabel(report.page_url)
-                    }
-                  ),
-                  onNavigateToPage && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
-                    "button",
-                    {
-                      type: "button",
-                      title: "Go to page",
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        onNavigateToPage(report.page_url, report.id);
-                      },
-                      style: {
-                        flexShrink: 0,
-                        padding: 2,
-                        borderRadius: 4,
-                        border: "none",
-                        background: "transparent",
-                        color: "#9ca3af",
-                        cursor: "pointer",
-                        display: "inline-flex"
-                      },
-                      children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiExternalLink, { size: 12 })
-                    }
-                  )
-                ] }) }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: { ...tdStyle, fontSize: 12, color: "#6b7280" }, children: getProfileName(report.assigned_to) || "\u2014" }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: tdStyle, children: stale.isStale ? /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
-                  "span",
-                  {
-                    style: {
-                      ...pill({ background: "#fef3c7", color: "#92400e" }),
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4
-                    },
-                    children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiClock, { size: 11 }),
-                      stale.ageDays,
-                      "d stale"
-                    ]
-                  }
-                ) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { style: pill({ background: "#ecfdf5", color: "#047857" }), children: "Fresh" }) }),
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("td", { style: { ...tdStyle, fontSize: 12, color: "#6b7280", whiteSpace: "nowrap" }, children: formatDate(report.created_at) })
-              ]
-            },
-            report.id
-          );
-        }) })
-      ] }) })
-    ] });
-  };
   const windowButtonStyle = {
     padding: 6,
     borderRadius: 6,
@@ -5302,7 +7680,7 @@ function DevNotesTaskListModal({
     display: "inline-flex",
     alignItems: "center"
   };
-  const titleBar = /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+  const titleBar = /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(
     "div",
     {
       onPointerDown: onBarPointerDown,
@@ -5323,9 +7701,9 @@ function DevNotesTaskListModal({
         borderRadius: minimized ? 12 : "12px 12px 0 0"
       },
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("h2", { style: { fontSize: 15, fontWeight: 600, color: "#111827", margin: 0, whiteSpace: "nowrap" }, children: title }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 2 }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("h2", { style: { fontSize: 15, fontWeight: 600, color: "#111827", margin: 0, whiteSpace: "nowrap" }, children: title }),
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 2 }, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
             "button",
             {
               type: "button",
@@ -5333,18 +7711,19 @@ function DevNotesTaskListModal({
               "aria-label": minimized ? "Restore" : "Minimize",
               title: minimized ? "Restore" : "Minimize",
               style: windowButtonStyle,
-              children: minimized ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiSquare, { size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiMinus, { size: 16 })
+              children: minimized ? /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(import_fi12.FiSquare, { size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(import_fi12.FiMinus, { size: 16 })
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: onClose, "aria-label": "Close", title: "Close", style: windowButtonStyle, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(import_fi6.FiX, { size: 18 }) })
+          /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("button", { type: "button", onClick: onClose, "aria-label": "Close", title: "Close", style: windowButtonStyle, children: /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(import_fi12.FiX, { size: 18 }) })
         ] })
       ]
     }
   );
   if (minimized) {
-    return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+    return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       "div",
       {
+        "data-devnotes-ui": true,
         role: "dialog",
         style: {
           position: "fixed",
@@ -5361,9 +7740,10 @@ function DevNotesTaskListModal({
       }
     );
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(
     "div",
     {
+      "data-devnotes-ui": true,
       style: {
         position: "fixed",
         inset: 0,
@@ -5375,15 +7755,14 @@ function DevNotesTaskListModal({
         padding: 16
       },
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("style", { children: "@keyframes devnotes-spin{to{transform:rotate(360deg)}}" }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
           "div",
           {
             style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)" },
             onClick: () => selectedReport ? setSelectedReport(null) : onClose()
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(
           "div",
           {
             ref: panelRef,
@@ -5402,9 +7781,9 @@ function DevNotesTaskListModal({
             },
             children: [
               titleBar,
-              /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { style: { padding: 24, overflowY: "auto" }, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(DevNotesForgeBanner, { style: { marginBottom: 16 } }),
-                renderBody()
+              /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { style: { padding: 24, overflowY: "auto" }, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(DevNotesForgeBanner, { style: { marginBottom: 16 } }),
+                /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(DevNotesTaskListContent, { data, onNavigateToPage })
               ] })
             ]
           }
@@ -5415,7 +7794,7 @@ function DevNotesTaskListModal({
 }
 
 // src/DevNotesMenu.tsx
-var import_jsx_runtime8 = require("react/jsx-runtime");
+var import_jsx_runtime17 = require("react/jsx-runtime");
 function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position = "bottom-right", dropdownDirection = "down", dropdownAlign = "start", onNavigateToPage, defaultOpen = false }) {
   const {
     isEnabled,
@@ -5435,7 +7814,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
     forgeStatus
   } = useDevNotes();
   const forgeDisconnected = forgeStatus?.connected === false;
-  const [scheme, setScheme] = (0, import_react9.useState)("light");
+  const [scheme, setScheme] = (0, import_react17.useState)("light");
   const palette = menuPalette[scheme];
   const rowStyle = menuRowStyleFor(scheme);
   const hoverOn = (e) => {
@@ -5444,10 +7823,10 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
   const hoverOff = (e) => {
     e.currentTarget.style.background = "transparent";
   };
-  const [open, setOpen] = (0, import_react9.useState)(defaultOpen);
-  const [showTaskModal, setShowTaskModal] = (0, import_react9.useState)(false);
-  const menuRef = (0, import_react9.useRef)(null);
-  (0, import_react9.useEffect)(() => {
+  const [open, setOpen] = (0, import_react17.useState)(defaultOpen);
+  const [showTaskModal, setShowTaskModal] = (0, import_react17.useState)(false);
+  const menuRef = (0, import_react17.useRef)(null);
+  (0, import_react17.useEffect)(() => {
     const sync = () => setScheme(readDocumentMenuScheme());
     sync();
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return void 0;
@@ -5460,7 +7839,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
       mq?.removeEventListener?.("change", sync);
     };
   }, []);
-  (0, import_react9.useEffect)(() => {
+  (0, import_react17.useEffect)(() => {
     if (!open) return void 0;
     const handleClickOutside = (e) => {
       if (menuRef.current && !menuRef.current.contains(e.target)) {
@@ -5483,15 +7862,16 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
     }
     setOpen((prev) => !prev);
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
     "div",
     {
       ref: menuRef,
+      "data-devnotes-ui": true,
       "data-bug-menu": true,
       "data-dn-scheme": scheme,
       style: { position: "relative", zIndex: open ? 9995 : "auto" },
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
           "button",
           {
             type: "button",
@@ -5511,9 +7891,9 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
               cursor: "pointer"
             },
             title: "Tasks",
-            children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { style: { position: "relative", display: "inline-flex" }, children: [
-              IconComponent ? /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(IconComponent, { size: 20, color: isEnabled ? "#E53E3E" : void 0 }) : /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiAlertTriangle, { size: 20, color: isEnabled ? "#E53E3E" : void 0 }),
-              forgeDisconnected ? /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+            children: /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { style: { position: "relative", display: "inline-flex" }, children: [
+              IconComponent ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(IconComponent, { size: 20, color: isEnabled ? "#E53E3E" : void 0 }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiAlertTriangle, { size: 20, color: isEnabled ? "#E53E3E" : void 0 }),
+              forgeDisconnected ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
                 "span",
                 {
                   title: "Forge is disconnected",
@@ -5536,7 +7916,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   },
                   children: "!"
                 }
-              ) : openBugCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+              ) : openBugCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
                 "span",
                 {
                   style: {
@@ -5560,7 +7940,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
             ] })
           }
         ),
-        open && /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+        open && /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
           "div",
           {
             "data-devnotes-menu-panel": true,
@@ -5571,10 +7951,10 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
               ...dropdownDirection === "up" ? { bottom: "100%", marginBottom: 8 } : { top: "100%", marginTop: 8 }
             },
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { style: { padding: "8px 16px" }, children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("p", { "data-devnotes-menu-heading": true, style: menuHeadingStyleFor(scheme), children: "DEV NOTES" }) }),
-              forgeDisconnected && /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { style: { padding: "0 16px 8px" }, children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(DevNotesForgeBanner, {}) }),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { style: menuDividerStyleFor(scheme) }),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { style: { padding: "8px 16px" }, children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("p", { "data-devnotes-menu-heading": true, style: menuHeadingStyleFor(scheme), children: "DEV NOTES" }) }),
+              forgeDisconnected && /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { style: { padding: "0 16px 8px" }, children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(DevNotesForgeBanner, {}) }),
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { style: menuDividerStyleFor(scheme) }),
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
                 "button",
                 {
                   type: "button",
@@ -5587,15 +7967,15 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      isEnabled ? /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiToggleRight, { color: "#16a34a", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiToggleLeft, { style: { flexShrink: 0 } }),
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      isEnabled ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiToggleRight, { color: "#16a34a", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiToggleLeft, { style: { flexShrink: 0 } }),
                       isEnabled ? "Stop Creating Tasks" : "Create Task"
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { role: "switch", "aria-checked": isEnabled, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, isEnabled), children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(isEnabled) }) })
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { role: "switch", "aria-checked": isEnabled, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, isEnabled), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(isEnabled) }) })
                   ]
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
                 "button",
                 {
                   type: "button",
@@ -5605,15 +7985,15 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      showTasksAlways ? /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiEye, { color: "#2563eb", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiEyeOff, { style: { flexShrink: 0 } }),
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      showTasksAlways ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiEye, { color: "#2563eb", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiEyeOff, { style: { flexShrink: 0 } }),
                       "Show Tasks Always"
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { role: "switch", "aria-checked": showTasksAlways, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, showTasksAlways), children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(showTasksAlways) }) })
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { role: "switch", "aria-checked": showTasksAlways, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, showTasksAlways), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(showTasksAlways) }) })
                   ]
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
                 "button",
                 {
                   type: "button",
@@ -5623,9 +8003,9 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
-                        import_fi7.FiFilter,
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+                        import_fi13.FiFilter,
                         {
                           color: hideResolvedClosed ? "#16a34a" : palette.muted,
                           style: { flexShrink: 0 }
@@ -5633,11 +8013,11 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                       ),
                       "Hide Resolved/Closed"
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { role: "switch", "aria-checked": hideResolvedClosed, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, hideResolvedClosed), children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(hideResolvedClosed) }) })
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { role: "switch", "aria-checked": hideResolvedClosed, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, hideResolvedClosed), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(hideResolvedClosed) }) })
                   ]
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
                 "button",
                 {
                   type: "button",
@@ -5647,9 +8027,9 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
-                        import_fi7.FiMapPin,
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+                        import_fi13.FiMapPin,
                         {
                           color: showStepDots ? "#2563eb" : palette.muted,
                           style: { flexShrink: 0 }
@@ -5657,13 +8037,13 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                       ),
                       "Show Step Dots"
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { role: "switch", "aria-checked": showStepDots, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, showStepDots, "#3b82f6"), children: /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(showStepDots) }) })
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { role: "switch", "aria-checked": showStepDots, "data-menu-switch": true, style: menuSwitchStyleFor(scheme, showStepDots, "#3b82f6"), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { "data-menu-knob": true, style: menuKnobStyle(showStepDots) }) })
                   ]
                 }
               ),
-              canRecordUserStory && /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(import_jsx_runtime8.Fragment, { children: [
-                /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { style: menuDividerStyleFor(scheme) }),
-                /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+              canRecordUserStory && /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(import_jsx_runtime17.Fragment, { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { style: menuDividerStyleFor(scheme) }),
+                /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
                   "button",
                   {
                     type: "button",
@@ -5679,15 +8059,15 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                     style: { ...rowStyle, justifyContent: "flex-start" },
                     onMouseEnter: hoverOn,
                     onMouseLeave: hoverOff,
-                    children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      isRecordingStory ? /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiSquare, { color: "#dc2626", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiVideo, { color: "#2563eb", style: { flexShrink: 0 } }),
+                    children: /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      isRecordingStory ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiSquare, { color: "#dc2626", style: { flexShrink: 0 } }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiVideo, { color: "#2563eb", style: { flexShrink: 0 } }),
                       isRecordingStory ? "Stop Recording Test Case" : "Record User Story (Test Case)"
                     ] })
                   }
                 )
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("div", { style: menuDividerStyleFor(scheme) }),
-              /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { style: menuDividerStyleFor(scheme) }),
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
                 "button",
                 {
                   type: "button",
@@ -5704,11 +8084,11 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
                   children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiList, { style: { flexShrink: 0 } }),
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiList, { style: { flexShrink: 0 } }),
                       "View All Tasks"
                     ] }),
-                    openBugCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+                    openBugCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
                       "span",
                       {
                         style: {
@@ -5729,7 +8109,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   ]
                 }
               ),
-              onSettings && /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+              onSettings && /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
                 "button",
                 {
                   type: "button",
@@ -5741,8 +8121,8 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
                   style: { ...rowStyle, justifyContent: "flex-start" },
                   onMouseEnter: hoverOn,
                   onMouseLeave: hoverOff,
-                  children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(import_fi7.FiSettings, { style: { flexShrink: 0 } }),
+                  children: /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("span", { "data-menu-label": true, style: menuRowLabelStyle, children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(import_fi13.FiSettings, { style: { flexShrink: 0 } }),
                     "Settings"
                   ] })
                 }
@@ -5750,7 +8130,7 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
             ]
           }
         ),
-        !onViewTasks && /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
+        !onViewTasks && /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
           DevNotesTaskListModal,
           {
             open: showTaskModal,
@@ -5763,1136 +8143,10 @@ function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position =
   );
 }
 
-// src/DevNotesOverlay.tsx
-var import_react14 = require("react");
-var import_react_dom = require("react-dom");
-var import_fi10 = require("react-icons/fi");
-
-// src/DevNotesDot.tsx
-var import_react11 = require("react");
-var import_fi8 = require("react-icons/fi");
-
-// src/hooks/useBugReportPosition.ts
-var import_react10 = require("react");
-var subscribers = /* @__PURE__ */ new Set();
-var cleanupGlobalListeners = null;
-var rafId = null;
-var schedulePositionUpdate = () => {
-  if (typeof window === "undefined") return;
-  if (rafId !== null) return;
-  rafId = window.requestAnimationFrame(() => {
-    rafId = null;
-    subscribers.forEach((subscriber) => {
-      try {
-        subscriber();
-      } catch {
-      }
-    });
-  });
-};
-var ensureGlobalListeners = () => {
-  if (cleanupGlobalListeners || typeof window === "undefined" || typeof document === "undefined") {
-    return;
-  }
-  const handleUpdate = () => {
-    schedulePositionUpdate();
-  };
-  const observer = new MutationObserver(handleUpdate);
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true
-  });
-  window.addEventListener("resize", handleUpdate);
-  window.addEventListener("scroll", handleUpdate, true);
-  document.addEventListener("scroll", handleUpdate, true);
-  cleanupGlobalListeners = () => {
-    window.removeEventListener("resize", handleUpdate);
-    window.removeEventListener("scroll", handleUpdate, true);
-    document.removeEventListener("scroll", handleUpdate, true);
-    observer.disconnect();
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    cleanupGlobalListeners = null;
-  };
-};
-var subscribeToPositionUpdates = (subscriber) => {
-  subscribers.add(subscriber);
-  ensureGlobalListeners();
-  return () => {
-    subscribers.delete(subscriber);
-    if (subscribers.size === 0 && cleanupGlobalListeners) {
-      cleanupGlobalListeners();
-    }
-  };
-};
-var useBugReportPosition = (report) => {
-  const calculate = (0, import_react10.useCallback)(() => {
-    if (!report) return null;
-    return resolveBugReportCoordinates(report);
-  }, [report]);
-  const [position, setPosition] = (0, import_react10.useState)(() => calculate());
-  (0, import_react10.useEffect)(() => {
-    setPosition(calculate());
-  }, [calculate]);
-  (0, import_react10.useEffect)(() => {
-    if (!report) return void 0;
-    return subscribeToPositionUpdates(() => {
-      setPosition(calculate());
-    });
-  }, [report, calculate]);
-  return position;
-};
-
-// src/DevNotesDot.tsx
-var import_jsx_runtime9 = require("react/jsx-runtime");
-var statusConfig = {
-  Open: { color: "red", bgClass: "bg-red-500", bgHoverClass: "bg-red-600", icon: import_fi8.FiAlertCircle },
-  "In Progress": { color: "blue", bgClass: "bg-blue-500", bgHoverClass: "bg-blue-600", icon: import_fi8.FiLoader },
-  "Needs Review": { color: "purple", bgClass: "bg-purple-500", bgHoverClass: "bg-purple-600", icon: import_fi8.FiEye },
-  Resolved: { color: "green", bgClass: "bg-green-500", bgHoverClass: "bg-green-600", icon: import_fi8.FiCheckCircle },
-  Closed: { color: "gray", bgClass: "bg-gray-500", bgHoverClass: "bg-gray-600", icon: import_fi8.FiArchive }
-};
-var severityBadgeColors = {
-  Critical: "bg-red-100 text-red-800",
-  High: "bg-orange-100 text-orange-800",
-  Medium: "bg-yellow-100 text-yellow-800",
-  Low: "bg-green-100 text-green-800"
-};
-var MIN_DRAG_DISTANCE = 5;
-var DEFAULT_DOT_Z_INDEX = 9998;
-var resolveAttachedElementZIndex = (selector) => {
-  if (!selector || typeof document === "undefined" || typeof window === "undefined") return null;
-  const targetElement = document.querySelector(selector);
-  if (!targetElement) return null;
-  let currentElement = targetElement;
-  while (currentElement && currentElement !== document.body && currentElement !== document.documentElement) {
-    const computed = window.getComputedStyle(currentElement).zIndex;
-    if (computed !== "auto") {
-      const parsed = Number.parseInt(computed, 10);
-      if (!Number.isNaN(parsed)) {
-        return parsed;
-      }
-    }
-    currentElement = currentElement.parentElement;
-  }
-  return 0;
-};
-function DevNotesDot({ report }) {
-  const { deleteTask, taskTypes, updateTask, compensate } = useDevNotes();
-  const [isFormOpen, setIsFormOpen] = (0, import_react11.useState)(false);
-  const [isDragging, setIsDragging] = (0, import_react11.useState)(false);
-  const [dragPosition, setDragPosition] = (0, import_react11.useState)(null);
-  const [pendingMove, setPendingMove] = (0, import_react11.useState)(null);
-  const [showTooltip, setShowTooltip] = (0, import_react11.useState)(false);
-  const dragStartRef = (0, import_react11.useRef)(null);
-  const didDragRef = (0, import_react11.useRef)(false);
-  const dotRef = (0, import_react11.useRef)(null);
-  const handleDelete = async () => {
-    const success = await deleteTask(report.id);
-    if (success) {
-      setIsFormOpen(false);
-    }
-  };
-  const getTypeNames = (0, import_react11.useCallback)(() => {
-    return report.types.map((typeId) => {
-      const type = taskTypes.find((t) => t.id === typeId);
-      return type?.name || "Unknown";
-    }).join(", ");
-  }, [report.types, taskTypes]);
-  const persistPosition = (0, import_react11.useCallback)(
-    async (clientX, clientY) => {
-      const payload = calculateBugPositionFromPoint({
-        clientX,
-        clientY,
-        elementsToIgnore: [dotRef.current]
-      });
-      await updateTask(report.id, {
-        x_position: payload.x,
-        y_position: payload.y,
-        target_selector: payload.targetSelector,
-        target_relative_x: payload.targetRelativeX,
-        target_relative_y: payload.targetRelativeY,
-        page_url: normalizePageUrl(`${window.location.pathname}${window.location.search}`)
-      });
-    },
-    [report.id, updateTask]
-  );
-  const anchoredPosition = useBugReportPosition(report);
-  const resolvedPosition = anchoredPosition ?? resolveBugReportCoordinates(report);
-  const handleDragStart = (0, import_react11.useCallback)(
-    (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      didDragRef.current = false;
-      const currentPosition = dragPosition || resolvedPosition;
-      if (!currentPosition) return;
-      dragStartRef.current = {
-        x: event.clientX,
-        y: event.clientY,
-        dotX: currentPosition.x,
-        dotY: currentPosition.y,
-        hasMoved: false
-      };
-      setIsDragging(true);
-      setDragPosition(currentPosition);
-    },
-    [dragPosition, resolvedPosition]
-  );
-  const handleDragMove = (0, import_react11.useCallback)(
-    (event) => {
-      if (!isDragging || !dragStartRef.current) return;
-      const deltaX = event.clientX - dragStartRef.current.x;
-      const deltaY = event.clientY - dragStartRef.current.y;
-      if (!dragStartRef.current.hasMoved && Math.sqrt(deltaX * deltaX + deltaY * deltaY) > MIN_DRAG_DISTANCE) {
-        dragStartRef.current.hasMoved = true;
-      }
-      setDragPosition({
-        x: dragStartRef.current.dotX + deltaX,
-        y: dragStartRef.current.dotY + deltaY
-      });
-    },
-    [isDragging]
-  );
-  const handleDragEnd = (0, import_react11.useCallback)(
-    (event) => {
-      if (!isDragging || !dragStartRef.current) return;
-      const hasMoved = dragStartRef.current.hasMoved;
-      didDragRef.current = hasMoved;
-      setIsDragging(false);
-      dragStartRef.current = null;
-      if (hasMoved && event) {
-        setPendingMove({ clientX: event.clientX, clientY: event.clientY });
-      } else {
-        setDragPosition(null);
-        if (!pendingMove) {
-          setIsFormOpen(true);
-        }
-      }
-    },
-    [isDragging, pendingMove]
-  );
-  const confirmMove = (0, import_react11.useCallback)(async () => {
-    if (!pendingMove) return;
-    await persistPosition(pendingMove.clientX, pendingMove.clientY);
-    setPendingMove(null);
-    setDragPosition(null);
-  }, [pendingMove, persistPosition]);
-  const cancelMove = (0, import_react11.useCallback)(() => {
-    setPendingMove(null);
-    setDragPosition(null);
-  }, []);
-  (0, import_react11.useEffect)(() => {
-    if (!isDragging) return void 0;
-    window.addEventListener("mousemove", handleDragMove);
-    window.addEventListener("mouseup", handleDragEnd);
-    return () => {
-      window.removeEventListener("mousemove", handleDragMove);
-      window.removeEventListener("mouseup", handleDragEnd);
-    };
-  }, [isDragging, handleDragMove, handleDragEnd]);
-  if (!resolvedPosition && !dragPosition) {
-    return null;
-  }
-  const displayPosition = dragPosition || resolvedPosition;
-  const attachedElementZIndex = resolveAttachedElementZIndex(report.target_selector);
-  const dotZIndex = attachedElementZIndex !== null ? attachedElementZIndex + 1 : DEFAULT_DOT_Z_INDEX;
-  const config = statusConfig[report.status] || statusConfig.Open;
-  const StatusIcon = config.icon;
-  const handleKeyDown = (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      setIsFormOpen(true);
-    }
-  };
-  const creatorName = report.creator?.full_name || report.creator?.email || report.created_by || "Unknown";
-  const descriptionPreview = report.description?.trim() || "No description provided.";
-  const createdLabel = new Date(report.created_at).toLocaleString();
-  const needsApproval = !report.approved && !report.ai_ready;
-  const compensated = compensate(displayPosition.x, displayPosition.y);
-  return /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(import_jsx_runtime9.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
-      "div",
-      {
-        className: "group",
-        style: {
-          position: "absolute",
-          left: `${compensated.x}px`,
-          top: `${compensated.y}px`,
-          transform: "translate(-50%, -50%)",
-          zIndex: isDragging ? dotZIndex + 1 : dotZIndex
-        },
-        onMouseEnter: () => !isFormOpen && !isDragging && setShowTooltip(true),
-        onMouseLeave: () => setShowTooltip(false),
-        children: [
-          /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(
-            "div",
-            {
-              ref: dotRef,
-              className: `${isDragging ? `${config.bgHoverClass} w-8 h-8` : `${config.bgClass} w-6 h-6`} rounded-full border-[3px] border-white flex items-center justify-center transition-all duration-150 ${isDragging ? "shadow-[0_4px_16px_rgba(0,0,0,0.4)] cursor-grabbing" : "shadow-[0_2px_8px_rgba(0,0,0,0.3)] cursor-pointer hover:scale-[1.2] hover:shadow-[0_4px_12px_rgba(0,0,0,0.4)]"}`,
-              onMouseDown: handleDragStart,
-              onClick: (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                if (didDragRef.current) {
-                  didDragRef.current = false;
-                  return;
-                }
-                if (pendingMove) return;
-                setIsFormOpen(true);
-              },
-              onKeyDown: handleKeyDown,
-              tabIndex: 0,
-              role: "button",
-              children: [
-                isDragging ? /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi8.FiMove, { color: "white", size: 14 }) : /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(StatusIcon, { color: "white", size: 12 }),
-                needsApproval && /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "absolute -top-2 -right-2 text-base font-bold text-orange-500 pointer-events-none leading-none", children: "*" })
-              ]
-            }
-          ),
-          showTooltip && !pendingMove && /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-[280px] bg-gray-800 text-white rounded-lg p-3 shadow-xl z-[2147483647] pointer-events-none", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "font-bold text-sm mb-1", children: report.title }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "flex items-center gap-2 mb-1 flex-wrap", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: `text-xs px-1.5 py-0.5 rounded ${severityBadgeColors[report.severity] || "bg-gray-100 text-gray-800"}`, children: report.severity }),
-              /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("span", { className: `text-xs px-1.5 py-0.5 rounded flex items-center gap-1 ${config.color === "red" ? "bg-red-100 text-red-800" : config.color === "blue" ? "bg-blue-100 text-blue-800" : config.color === "purple" ? "bg-purple-100 text-purple-800" : config.color === "green" ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-800"}`, children: [
-                /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(StatusIcon, { size: 10 }),
-                report.status
-              ] }),
-              report.approved && /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "text-xs px-1.5 py-0.5 rounded bg-green-100 text-green-800", children: "Approved" }),
-              report.ai_ready && /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "text-xs px-1.5 py-0.5 rounded bg-purple-100 text-purple-800", children: "AI Ready" })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "text-xs text-gray-300", children: getTypeNames() }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "text-xs text-gray-200 mt-2", children: descriptionPreview }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "text-xs text-gray-300 mt-2", children: [
-              "Created by ",
-              creatorName,
-              " on ",
-              createdLabel
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "text-xs text-gray-400 mt-1", children: "Click to view/edit or drag to reposition" }),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-800" })
-          ] }),
-          pendingMove && !isDragging && /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 mt-2 flex gap-1.5", style: { pointerEvents: "auto" }, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
-              "button",
-              {
-                className: "w-8 h-8 rounded-full bg-green-500 hover:bg-green-600 flex items-center justify-center shadow-lg border-2 border-white cursor-pointer transition-colors",
-                onClick: (e) => {
-                  e.stopPropagation();
-                  confirmMove();
-                },
-                title: "Confirm new position",
-                children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi8.FiCheck, { color: "white", size: 14 })
-              }
-            ),
-            /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
-              "button",
-              {
-                className: "w-8 h-8 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center shadow-lg border-2 border-white cursor-pointer transition-colors",
-                onClick: (e) => {
-                  e.stopPropagation();
-                  cancelMove();
-                },
-                title: "Cancel move",
-                children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(import_fi8.FiX, { color: "white", size: 14 })
-              }
-            )
-          ] })
-        ]
-      }
-    ),
-    isFormOpen && /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)(import_jsx_runtime9.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
-        "div",
-        {
-          style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9998, pointerEvents: "auto" },
-          onClick: () => setIsFormOpen(false)
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("div", { className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl", "data-bug-form": true, children: /* @__PURE__ */ (0, import_jsx_runtime9.jsx)(
-        DevNotesForm,
-        {
-          pageUrl: report.page_url,
-          xPosition: report.x_position,
-          yPosition: report.y_position,
-          targetSelector: report.target_selector ?? null,
-          targetRelativeX: report.target_relative_x ?? null,
-          targetRelativeY: report.target_relative_y ?? null,
-          existingReport: report,
-          onSave: () => setIsFormOpen(false),
-          onCancel: () => setIsFormOpen(false),
-          onDelete: handleDelete
-        }
-      ) }) })
-    ] })
-  ] });
-}
-
-// src/DevNotesStepDot.tsx
-var import_react12 = require("react");
-var import_jsx_runtime10 = require("react/jsx-runtime");
-function stepColor(index) {
-  const lightness = Math.min(42 + (index - 1) * 7, 74);
-  return `hsl(214, 84%, ${lightness}%)`;
-}
-function resolvePosition(dot) {
-  if (dot.x_position == null || dot.y_position == null) return null;
-  if (typeof document !== "undefined" && dot.target_selector) {
-    let element = null;
-    try {
-      element = document.querySelector(dot.target_selector);
-    } catch {
-      element = null;
-    }
-    if (element && isElementVisible(element)) {
-      const rect = element.getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    }
-  }
-  return resolveStoredCoordinates(dot.x_position, dot.y_position);
-}
-function DevNotesStepDot({ dot, onOpenStory }) {
-  const { compensate } = useDevNotes();
-  const [showTooltip, setShowTooltip] = (0, import_react12.useState)(false);
-  const clickable = Boolean(onOpenStory);
-  const position = resolvePosition(dot);
-  if (!position) return null;
-  const compensated = compensate(position.x, position.y);
-  const color = stepColor(dot.index);
-  return /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)(
-    "div",
-    {
-      "data-devnotes-step-dot": true,
-      style: {
-        position: "absolute",
-        left: `${compensated.x}px`,
-        top: `${compensated.y}px`,
-        transform: "translate(-50%, -50%)",
-        zIndex: 9993,
-        pointerEvents: "auto"
-      },
-      onMouseEnter: () => setShowTooltip(true),
-      onMouseLeave: () => setShowTooltip(false),
-      onClick: clickable ? () => onOpenStory?.(dot) : void 0,
-      children: [
-        /* @__PURE__ */ (0, import_jsx_runtime10.jsx)(
-          "div",
-          {
-            className: "flex items-center justify-center rounded-full border-2 border-white font-semibold text-white",
-            style: {
-              width: 22,
-              height: 22,
-              backgroundColor: color,
-              fontSize: 11,
-              boxShadow: "0 2px 6px rgba(0,0,0,0.3)",
-              cursor: clickable ? "pointer" : "default"
-            },
-            title: clickable ? `Open story: ${dot.storyTitle}` : void 0,
-            children: dot.index
-          }
-        ),
-        showTooltip && /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-[240px] rounded-lg bg-gray-800 p-2.5 text-white shadow-xl pointer-events-none z-[2147483647]", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsxs)("div", { className: "text-[10px] font-semibold uppercase tracking-wide text-blue-300", children: [
-            dot.storyTitle,
-            " \xB7 Step ",
-            dot.index
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "mt-1 text-xs text-gray-100", children: dot.body }),
-          /* @__PURE__ */ (0, import_jsx_runtime10.jsx)("div", { className: "absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-800" })
-        ] })
-      ]
-    }
-  );
-}
-
-// src/DevNotesStoryRecorder.tsx
-var import_react13 = require("react");
-var import_fi9 = require("react-icons/fi");
-var import_jsx_runtime11 = require("react/jsx-runtime");
-function DevNotesStoryRecorder() {
-  const {
-    canRecordUserStory,
-    isRecordingStory,
-    recordedSteps,
-    savingStory,
-    storyError,
-    stopUserStoryRecording,
-    cancelUserStoryRecording,
-    updateRecordedStep,
-    deleteRecordedStep,
-    moveRecordedStep,
-    saveUserStory
-  } = useDevNotes();
-  const [title, setTitle] = (0, import_react13.useState)("");
-  const [testUrl, setTestUrl] = (0, import_react13.useState)("");
-  const [description, setDescription] = (0, import_react13.useState)("");
-  if (!canRecordUserStory) return null;
-  const reviewing = !isRecordingStory && recordedSteps.length > 0;
-  const handleSave = async () => {
-    const ok = await saveUserStory({
-      title,
-      description_md: description,
-      test_url: testUrl
-    });
-    if (ok) {
-      setTitle("");
-      setTestUrl("");
-      setDescription("");
-    }
-  };
-  const handleCancel = () => {
-    cancelUserStoryRecording();
-    setTitle("");
-    setTestUrl("");
-    setDescription("");
-  };
-  return /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { "data-devnotes-recorder": true, children: [
-    isRecordingStory && /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
-      "div",
-      {
-        style: {
-          position: "fixed",
-          bottom: 24,
-          left: "50%",
-          transform: "translateX(-50%)",
-          zIndex: 2147483646,
-          pointerEvents: "auto"
-        },
-        className: "flex items-center gap-3 rounded-full bg-blue-600 px-5 py-2.5 text-white shadow-xl",
-        children: [
-          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "relative flex h-3 w-3", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" }),
-            /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "relative inline-flex h-3 w-3 rounded-full bg-white" })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "text-sm font-medium", children: [
-            "Recording test case \xB7 ",
-            recordedSteps.length,
-            " ",
-            recordedSteps.length === 1 ? "step" : "steps"
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
-            "button",
-            {
-              type: "button",
-              onClick: stopUserStoryRecording,
-              className: "inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold transition hover:bg-white/30",
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiSquare, { size: 12 }),
-                " Stop & Review"
-              ]
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-            "button",
-            {
-              type: "button",
-              onClick: handleCancel,
-              "aria-label": "Cancel recording",
-              className: "inline-flex h-6 w-6 items-center justify-center rounded-full transition hover:bg-white/20",
-              children: /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiX, { size: 14 })
-            }
-          )
-        ]
-      }
-    ),
-    reviewing && /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(import_jsx_runtime11.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-        "div",
-        {
-          style: {
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.4)",
-            zIndex: 2147483646
-          },
-          onClick: handleCancel
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-        "div",
-        {
-          style: {
-            position: "fixed",
-            inset: 0,
-            zIndex: 2147483647,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 16,
-            pointerEvents: "none"
-          },
-          children: /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
-            "div",
-            {
-              className: "pointer-events-auto flex max-h-[calc(100vh-32px)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl",
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "flex items-center justify-between border-b border-slate-200 px-5 py-4", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "flex items-center gap-2", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiVideo, { className: "text-blue-600" }),
-                    /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "text-base font-semibold text-slate-900", children: "New User Story (Test Case)" })
-                  ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                    "button",
-                    {
-                      type: "button",
-                      onClick: handleCancel,
-                      "aria-label": "Close",
-                      className: "inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100",
-                      children: /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiX, { size: 16 })
-                    }
-                  )
-                ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "flex-1 overflow-y-auto px-5 py-4", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: [
-                    "Title ",
-                    /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("span", { className: "text-rose-500", children: "*" })
-                  ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                    "input",
-                    {
-                      type: "text",
-                      value: title,
-                      onChange: (e) => setTitle(e.target.value),
-                      placeholder: "e.g. User can create a survey",
-                      className: "mb-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
-                    }
-                  ),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: "Test URL" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                    "input",
-                    {
-                      type: "text",
-                      value: testUrl,
-                      onChange: (e) => setTestUrl(e.target.value),
-                      placeholder: "Starting URL for the test (optional)",
-                      className: "mb-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
-                    }
-                  ),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("label", { className: "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: "Description" }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                    "textarea",
-                    {
-                      value: description,
-                      onChange: (e) => setDescription(e.target.value),
-                      placeholder: "What does this test case verify? (optional)",
-                      rows: 2,
-                      className: "mb-4 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-400"
-                    }
-                  ),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "mb-2 flex items-center justify-between", children: /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("span", { className: "text-[11px] font-semibold uppercase tracking-wide text-slate-500", children: [
-                    "Steps (",
-                    recordedSteps.length,
-                    ")"
-                  ] }) }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("ol", { className: "space-y-2", children: recordedSteps.map((step, i) => /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
-                    "li",
-                    {
-                      className: "flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2",
-                      children: [
-                        /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                          "span",
-                          {
-                            className: "mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white",
-                            style: {
-                              backgroundColor: `hsl(214, 84%, ${Math.min(42 + i * 7, 74)}%)`
-                            },
-                            children: i + 1
-                          }
-                        ),
-                        /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                          "textarea",
-                          {
-                            value: step.body,
-                            onChange: (e) => updateRecordedStep(step.id, e.target.value),
-                            rows: 1,
-                            className: "min-h-[28px] flex-1 resize-y rounded border border-transparent bg-transparent px-1 py-0.5 text-sm text-slate-800 outline-none focus:border-slate-300 focus:bg-white"
-                          }
-                        ),
-                        /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "flex shrink-0 flex-col", children: [
-                          /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                            "button",
-                            {
-                              type: "button",
-                              onClick: () => moveRecordedStep(step.id, "up"),
-                              disabled: i === 0,
-                              "aria-label": "Move step up",
-                              className: "text-slate-400 transition hover:text-slate-700 disabled:opacity-30",
-                              children: /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiChevronUp, { size: 14 })
-                            }
-                          ),
-                          /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                            "button",
-                            {
-                              type: "button",
-                              onClick: () => moveRecordedStep(step.id, "down"),
-                              disabled: i === recordedSteps.length - 1,
-                              "aria-label": "Move step down",
-                              className: "text-slate-400 transition hover:text-slate-700 disabled:opacity-30",
-                              children: /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiChevronDown, { size: 14 })
-                            }
-                          )
-                        ] }),
-                        /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                          "button",
-                          {
-                            type: "button",
-                            onClick: () => deleteRecordedStep(step.id),
-                            "aria-label": "Delete step",
-                            className: "mt-0.5 shrink-0 text-rose-400 transition hover:text-rose-600",
-                            children: /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiTrash2, { size: 13 })
-                          }
-                        )
-                      ]
-                    },
-                    step.id
-                  )) })
-                ] }),
-                /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "border-t border-slate-200 px-5 py-3", children: [
-                  storyError && /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("p", { className: "mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700", children: storyError }),
-                  /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)("div", { className: "flex items-center justify-end gap-2", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(
-                      "button",
-                      {
-                        type: "button",
-                        onClick: handleCancel,
-                        className: "rounded-full border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50",
-                        children: "Discard"
-                      }
-                    ),
-                    /* @__PURE__ */ (0, import_jsx_runtime11.jsxs)(
-                      "button",
-                      {
-                        type: "button",
-                        onClick: handleSave,
-                        disabled: savingStory || !title.trim() || recordedSteps.length === 0,
-                        className: "inline-flex items-center gap-2 rounded-full bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300",
-                        children: [
-                          savingStory ? /* @__PURE__ */ (0, import_jsx_runtime11.jsx)("div", { className: "h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" }) : /* @__PURE__ */ (0, import_jsx_runtime11.jsx)(import_fi9.FiSave, { size: 14 }),
-                          "Save to Specs"
-                        ]
-                      }
-                    )
-                  ] })
-                ] })
-              ]
-            }
-          )
-        }
-      )
-    ] })
-  ] });
-}
-
-// src/DevNotesOverlay.tsx
-var import_jsx_runtime12 = require("react/jsx-runtime");
-function DevNotesOverlay({
-  openReportId,
-  onOpenReportClose
-} = {}) {
-  const {
-    isEnabled,
-    setIsEnabled,
-    showTasksAlways,
-    hideResolvedClosed,
-    tasks,
-    currentPageTasks,
-    deleteTask,
-    updateTask,
-    dotContainer,
-    compensate,
-    role,
-    user,
-    showStepDots,
-    currentPageStepDots
-  } = useDevNotes();
-  const [pendingDot, setPendingDot] = (0, import_react14.useState)(null);
-  const [showPendingForm, setShowPendingForm] = (0, import_react14.useState)(false);
-  const [openedReport, setOpenedReport] = (0, import_react14.useState)(null);
-  const pendingDotRef = (0, import_react14.useRef)(null);
-  const [isDragging, setIsDragging] = (0, import_react14.useState)(false);
-  const dragStartRef = (0, import_react14.useRef)(null);
-  const didDragRef = (0, import_react14.useRef)(false);
-  const justEnabledRef = (0, import_react14.useRef)(false);
-  (0, import_react14.useEffect)(() => {
-    if (isEnabled) {
-      justEnabledRef.current = true;
-      const timer = setTimeout(() => {
-        justEnabledRef.current = false;
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-    justEnabledRef.current = false;
-    return void 0;
-  }, [isEnabled]);
-  (0, import_react14.useEffect)(() => {
-    if (openReportId) {
-      const report = tasks.find((r) => r.id === openReportId);
-      if (report) {
-        setOpenedReport(report);
-      }
-    }
-  }, [openReportId, tasks]);
-  (0, import_react14.useEffect)(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        if (showPendingForm) {
-          setShowPendingForm(false);
-        } else if (pendingDot) {
-          setPendingDot(null);
-        } else if (isEnabled) {
-          setIsEnabled(false);
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isEnabled, setIsEnabled, pendingDot, showPendingForm]);
-  (0, import_react14.useEffect)(() => {
-    if (isEnabled && !showPendingForm) {
-      document.body.style.cursor = "crosshair";
-      return () => {
-        document.body.style.cursor = "";
-      };
-    }
-    return void 0;
-  }, [isEnabled, showPendingForm]);
-  const handleCloseOpenedReport = (0, import_react14.useCallback)(() => {
-    setOpenedReport(null);
-    onOpenReportClose?.();
-  }, [onOpenReportClose]);
-  const handleDeleteOpenedReport = (0, import_react14.useCallback)(async () => {
-    if (openedReport) {
-      await deleteTask(openedReport.id);
-      setOpenedReport(null);
-      onOpenReportClose?.();
-    }
-  }, [openedReport, deleteTask, onOpenReportClose]);
-  const handleArchiveOpenedReport = (0, import_react14.useCallback)(async () => {
-    if (!openedReport) return;
-    const archived = await updateTask(openedReport.id, {
-      status: "Closed",
-      resolved_by: openedReport.resolved_by || user.id
-    });
-    if (archived) {
-      setOpenedReport(null);
-      onOpenReportClose?.();
-    }
-  }, [openedReport, updateTask, onOpenReportClose, user.id]);
-  (0, import_react14.useEffect)(() => {
-    if (!isEnabled || showPendingForm) return void 0;
-    const handleDocumentClick = (e) => {
-      if (justEnabledRef.current) return;
-      const target = e.target;
-      if (target.closest("[data-bug-form]") || target.closest("[data-bug-dot]") || target.closest("[data-bug-menu]") || target.closest("[data-pending-dot]")) {
-        return;
-      }
-      const position = calculateBugPositionFromPoint({
-        clientX: e.clientX,
-        clientY: e.clientY
-      });
-      setPendingDot(position);
-    };
-    document.addEventListener("click", handleDocumentClick);
-    return () => document.removeEventListener("click", handleDocumentClick);
-  }, [isEnabled, showPendingForm]);
-  const handleSave = (0, import_react14.useCallback)((_report) => {
-    setPendingDot(null);
-    setShowPendingForm(false);
-  }, []);
-  const handleCancel = (0, import_react14.useCallback)(() => {
-    setPendingDot(null);
-    setShowPendingForm(false);
-  }, []);
-  const handlePendingDotClick = (0, import_react14.useCallback)((e) => {
-    e.stopPropagation();
-    if (didDragRef.current) {
-      didDragRef.current = false;
-      return;
-    }
-    setIsDragging(false);
-    setShowPendingForm(true);
-  }, []);
-  const handleDragStart = (0, import_react14.useCallback)(
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!pendingDot) return;
-      didDragRef.current = false;
-      setIsDragging(true);
-      dragStartRef.current = {
-        x: e.clientX,
-        y: e.clientY,
-        dotX: pendingDot.x,
-        dotY: pendingDot.y
-      };
-    },
-    [pendingDot]
-  );
-  const handleDragMove = (0, import_react14.useCallback)(
-    (e) => {
-      if (!isDragging || !dragStartRef.current || !pendingDot) return;
-      const deltaX = e.clientX - dragStartRef.current.x;
-      const deltaY = e.clientY - dragStartRef.current.y;
-      if (Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3) {
-        didDragRef.current = true;
-      }
-      setPendingDot(
-        (prev) => prev ? {
-          ...prev,
-          x: dragStartRef.current.dotX + deltaX,
-          y: dragStartRef.current.dotY + deltaY
-        } : prev
-      );
-    },
-    [isDragging, pendingDot]
-  );
-  const handleDragEnd = (0, import_react14.useCallback)((event) => {
-    setIsDragging(false);
-    dragStartRef.current = null;
-    if (event && didDragRef.current) {
-      const position = calculateBugPositionFromPoint({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        elementsToIgnore: [pendingDotRef.current]
-      });
-      setPendingDot(position);
-    }
-  }, []);
-  (0, import_react14.useEffect)(() => {
-    if (isDragging) {
-      window.addEventListener("mousemove", handleDragMove);
-      window.addEventListener("mouseup", handleDragEnd);
-      return () => {
-        window.removeEventListener("mousemove", handleDragMove);
-        window.removeEventListener("mouseup", handleDragEnd);
-      };
-    }
-    return void 0;
-  }, [isDragging, handleDragMove, handleDragEnd]);
-  const visiblePageReports = (0, import_react14.useMemo)(
-    () => currentPageTasks.filter((report) => {
-      if (hideResolvedClosed) {
-        return report.status !== "Closed" && report.status !== "Resolved";
-      }
-      return true;
-    }),
-    [currentPageTasks, hideResolvedClosed]
-  );
-  const renderOpenedReportModal = () => {
-    if (!openedReport) return null;
-    return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-        "div",
-        {
-          style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9997, pointerEvents: "auto" },
-          onClick: handleCloseOpenedReport
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-        "div",
-        {
-          className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl",
-          "data-bug-form": true,
-          children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-            DevNotesForm,
-            {
-              pageUrl: openedReport.page_url,
-              xPosition: openedReport.x_position,
-              yPosition: openedReport.y_position,
-              targetSelector: openedReport.target_selector ?? null,
-              targetRelativeX: openedReport.target_relative_x ?? null,
-              targetRelativeY: openedReport.target_relative_y ?? null,
-              existingReport: openedReport,
-              onSave: handleCloseOpenedReport,
-              onCancel: handleCloseOpenedReport,
-              onDelete: handleDeleteOpenedReport,
-              onArchive: handleArchiveOpenedReport
-            }
-          )
-        }
-      ) })
-    ] });
-  };
-  if (role === "none") return null;
-  const sharedLayer = /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(DevNotesStoryRecorder, {}),
-    showStepDots && dotContainer && (0, import_react_dom.createPortal)(
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_jsx_runtime12.Fragment, { children: currentPageStepDots.map((dot) => /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-        DevNotesStepDot,
-        {
-          dot,
-          onOpenStory: (d) => {
-            const parent = tasks.find(
-              (t) => t.title === d.storyTitle || t.id === d.storySlug
-            );
-            if (parent) setOpenedReport(parent);
-          }
-        },
-        dot.id
-      )) }),
-      dotContainer
-    )
-  ] });
-  if (!isEnabled) {
-    return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-      sharedLayer,
-      showTasksAlways && dotContainer && (0, import_react_dom.createPortal)(
-        /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-          visiblePageReports.map((report) => /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { "data-bug-dot": true, style: { pointerEvents: "auto" }, children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(DevNotesDot, { report }) }, report.id)),
-          renderOpenedReportModal()
-        ] }),
-        dotContainer
-      ),
-      !dotContainer && renderOpenedReportModal()
-    ] });
-  }
-  if (!dotContainer) return sharedLayer;
-  const pendingViewport = pendingDot ? compensate(
-    pendingDot.x - (typeof window !== "undefined" ? window.scrollX : 0),
-    pendingDot.y - (typeof window !== "undefined" ? window.scrollY : 0)
-  ) : null;
-  return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-    sharedLayer,
-    (0, import_react_dom.createPortal)(
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
-          "div",
-          {
-            style: { position: "absolute", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 9991, pointerEvents: "auto" },
-            className: "bg-red-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2",
-            children: [
-              pendingDot && !showPendingForm ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi10.FiMove, {}) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi10.FiCrosshair, {}),
-              /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "text-sm font-medium", children: pendingDot && !showPendingForm ? "Click pin to add details, or click elsewhere to reposition" : "Click anywhere to create a task" })
-            ]
-          }
-        ),
-        visiblePageReports.map((report) => /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { "data-bug-dot": true, style: { pointerEvents: "auto" }, children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(DevNotesDot, { report }) }, report.id)),
-        pendingDot && pendingViewport && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-          "div",
-          {
-            "data-pending-dot": true,
-            ref: pendingDotRef,
-            className: `w-8 h-8 rounded-full border-[3px] border-white z-[9998] flex items-center justify-center transition-all duration-150 ${isDragging ? "bg-red-600 shadow-[0_4px_16px_rgba(0,0,0,0.4)] cursor-grabbing" : "bg-red-500 shadow-[0_2px_8px_rgba(0,0,0,0.3)] cursor-grab animate-devnotes-pulse hover:scale-110"}`,
-            style: {
-              position: "absolute",
-              left: `${pendingViewport.x}px`,
-              top: `${pendingViewport.y}px`,
-              transform: "translate(-50%, -50%)",
-              pointerEvents: "auto"
-            },
-            onMouseDown: handleDragStart,
-            onClick: handlePendingDotClick,
-            title: "Drag to reposition, click to add details",
-            children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_fi10.FiMove, { color: "white", size: 14 })
-          }
-        ),
-        pendingDot && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-          showPendingForm && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-            "div",
-            {
-              style: { position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", zIndex: 9997, pointerEvents: "auto" },
-              onClick: handleCancel
-            }
-          ),
-          showPendingForm && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-            "div",
-            {
-              className: "pointer-events-auto max-h-[calc(100vh-32px)] overflow-y-auto rounded-lg bg-white shadow-xl",
-              "data-bug-form": true,
-              children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-                DevNotesForm,
-                {
-                  pageUrl: `${window.location.pathname}${window.location.search}`,
-                  xPosition: pendingDot.x,
-                  yPosition: pendingDot.y,
-                  targetSelector: pendingDot.targetSelector,
-                  targetRelativeX: pendingDot.targetRelativeX,
-                  targetRelativeY: pendingDot.targetRelativeY,
-                  onSave: handleSave,
-                  onCancel: handleCancel
-                }
-              )
-            }
-          ) })
-        ] }),
-        openedReport && !pendingDot && renderOpenedReportModal()
-      ] }),
-      dotContainer
-    )
-  ] });
-}
-
-// src/DevNotesButton.tsx
-var import_jsx_runtime13 = require("react/jsx-runtime");
-var positionStyles = {
-  "bottom-right": { position: "absolute", bottom: 16, right: 16 },
-  "bottom-left": { position: "absolute", bottom: 16, left: 16 },
-  "top-right": { position: "absolute", top: 16, right: 16 },
-  "top-left": { position: "absolute", top: 16, left: 16 }
-};
-function DevNotesButton({
-  position = "bottom-right",
-  onSettings,
-  icon,
-  openReportId,
-  onOpenReportClose,
-  onNavigateToPage
-}) {
-  const { dotContainer, role } = useDevNotes();
-  const [showTaskPanel, setShowTaskPanel] = (0, import_react15.useState)(false);
-  const [taskPanelTitle, setTaskPanelTitle] = (0, import_react15.useState)("All Tasks");
-  if (role === "none") return null;
-  const openBuiltInTaskPanel = (title) => {
-    setTaskPanelTitle(title);
-    setShowTaskPanel(true);
-  };
-  const handleViewTasks = () => openBuiltInTaskPanel("All Tasks");
-  const handleSettings = onSettings || (() => openBuiltInTaskPanel("Task Settings"));
-  const buttonContent = /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-      "div",
-      {
-        style: { ...positionStyles[position] || positionStyles["bottom-right"], zIndex: 9990, pointerEvents: "auto" },
-        "data-bug-menu": true,
-        children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-          DevNotesMenu,
-          {
-            onViewTasks: handleViewTasks,
-            onSettings: handleSettings,
-            icon,
-            position,
-            dropdownDirection: position?.includes("bottom") ? "up" : "down",
-            dropdownAlign: position?.includes("left") ? "start" : "end"
-          }
-        )
-      }
-    ),
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-      DevNotesTaskListModal,
-      {
-        open: showTaskPanel,
-        title: taskPanelTitle,
-        onClose: () => setShowTaskPanel(false),
-        onNavigateToPage
-      }
-    )
-  ] });
-  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
-    dotContainer ? (0, import_react_dom2.createPortal)(buttonContent, dotContainer) : buttonContent,
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-      DevNotesOverlay,
-      {
-        openReportId,
-        onOpenReportClose
-      }
-    )
-  ] });
-}
-
 // src/DevNotesTaskList.tsx
-var import_fi11 = require("react-icons/fi");
-var import_jsx_runtime14 = require("react/jsx-runtime");
+var import_react18 = require("react");
+var import_fi14 = require("react-icons/fi");
+var import_jsx_runtime18 = require("react/jsx-runtime");
 var STATUS_COLORS = {
   Open: "bg-red-100 text-red-700",
   "In Progress": "bg-blue-100 text-blue-700",
@@ -6911,6 +8165,12 @@ function DevNotesTaskList({
   onClose,
   title = "All Tasks"
 }) {
+  (0, import_react18.useEffect)(() => {
+    warnOnce(
+      "task-list-embedded",
+      "<DevNotesTaskList /> must not be placed in a host page. Remove it and use the Tasks tab of the DevNotes launcher. See CHARTER.md in @the-portland-company/devnotes."
+    );
+  }, []);
   const {
     loading,
     unreadCounts,
@@ -6942,10 +8202,10 @@ function DevNotesTaskList({
   } = useTaskListData();
   const SortIcon = ({ field }) => {
     if (sortField !== field) return null;
-    return sortDir === "desc" ? /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiChevronDown, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiChevronUp, { size: 12 });
+    return sortDir === "desc" ? /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiChevronDown, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiChevronUp, { size: 12 });
   };
   if (selectedReport) {
-    return /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "flex flex-col h-full", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+    return /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { "data-devnotes-ui": true, className: "flex flex-col h-full", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
       DevNotesForm,
       {
         pageUrl: selectedReport.page_url,
@@ -6972,36 +8232,36 @@ function DevNotesTaskList({
     ) });
   }
   if (loading && tasks.length === 0 || visibleReportIds === null) {
-    return /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "flex items-center justify-center py-12", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "w-6 h-6 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" }) });
+    return /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { "data-devnotes-ui": true, className: "flex items-center justify-center py-12", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: "w-6 h-6 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" }) });
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex flex-col gap-4", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex items-center justify-between", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("h2", { className: "text-lg font-semibold text-gray-900", children: title }),
-      onClose && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { "data-devnotes-ui": true, className: "flex flex-col gap-4", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "flex items-center justify-between", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("h2", { className: "text-lg font-semibold text-gray-900", children: title }),
+      onClose && /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         "button",
         {
           type: "button",
           onClick: onClose,
           className: "p-1 rounded hover:bg-gray-100 text-gray-500",
-          children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiX, { size: 18 })
+          children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiX, { size: 18 })
         }
       )
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "grid grid-cols-3 sm:grid-cols-6 gap-2", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: "grid grid-cols-3 sm:grid-cols-6 gap-2", children: [
       ["Open", stats.open, "text-red-600"],
       ["In Progress", stats.inProgress, "text-blue-600"],
       ["Review", stats.needsReview, "text-purple-600"],
       ["Resolved", stats.resolved, "text-green-600"],
       ["Closed", stats.closed, "text-gray-500"],
       ["Total", stats.total, "text-gray-700"]
-    ].map(([label, count, color]) => /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "text-center rounded-lg border border-gray-100 py-2", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: `text-xl font-bold ${color}`, children: count }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "text-[0.65rem] text-gray-500", children: label })
+    ].map(([label, count, color]) => /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "text-center rounded-lg border border-gray-100 py-2", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: `text-xl font-bold ${color}`, children: count }),
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: "text-[0.65rem] text-gray-500", children: label })
     ] }, label)) }),
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "relative flex-1 min-w-[180px]", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiSearch, { className: "absolute left-2.5 top-2.5 text-gray-400", size: 14 }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "flex flex-wrap gap-2", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "relative flex-1 min-w-[180px]", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiSearch, { className: "absolute left-2.5 top-2.5 text-gray-400", size: 14 }),
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
           "input",
           {
             type: "text",
@@ -7012,37 +8272,37 @@ function DevNotesTaskList({
           }
         )
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(
         "select",
         {
           value: filterStatus,
           onChange: (e) => setFilterStatus(e.target.value),
           className: "px-2 py-2 text-sm border border-gray-200 rounded-md bg-white",
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "all", children: "All Statuses" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Open", children: "Open" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "In Progress", children: "In Progress" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Needs Review", children: "Needs Review" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Resolved", children: "Resolved" })
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "all", children: "All Statuses" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Open", children: "Open" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "In Progress", children: "In Progress" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Needs Review", children: "Needs Review" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Resolved", children: "Resolved" })
           ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(
         "select",
         {
           value: filterSeverity,
           onChange: (e) => setFilterSeverity(e.target.value),
           className: "px-2 py-2 text-sm border border-gray-200 rounded-md bg-white",
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "all", children: "All Severities" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Critical", children: "Critical" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "High", children: "High" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Medium", children: "Medium" }),
-            /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("option", { value: "Low", children: "Low" })
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "all", children: "All Severities" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Critical", children: "Critical" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "High", children: "High" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Medium", children: "Medium" }),
+            /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("option", { value: "Low", children: "Low" })
           ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         "button",
         {
           type: "button",
@@ -7052,7 +8312,7 @@ function DevNotesTaskList({
         }
       )
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "text-xs text-gray-500", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "text-xs text-gray-500", children: [
       filteredReports.length,
       " of ",
       showClosed ? stats.closed : stats.total - stats.closed,
@@ -7060,81 +8320,81 @@ function DevNotesTaskList({
       showClosed ? "closed" : "active",
       " tasks"
     ] }),
-    filteredReports.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex flex-col items-center py-12 text-gray-400", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiAlertTriangle, { size: 32, className: "mb-3" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("p", { className: "text-sm", children: accessibleReports.length === 0 ? "No visible tasks yet. You will only see tasks you own, are assigned to, commented on, or were mentioned in." : "No tasks match your filters." })
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "border border-gray-200 rounded-lg overflow-hidden", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("table", { className: "w-full text-sm", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("tr", { className: "bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("th", { className: "px-3 py-2 font-medium", children: "Title" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+    filteredReports.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "flex flex-col items-center py-12 text-gray-400", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiAlertTriangle, { size: 32, className: "mb-3" }),
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("p", { className: "text-sm", children: accessibleReports.length === 0 ? "No visible tasks yet. You will only see tasks you own, are assigned to, commented on, or were mentioned in." : "No tasks match your filters." })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: "border border-gray-200 rounded-lg overflow-hidden", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("table", { className: "w-full text-sm", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("tr", { className: "bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("th", { className: "px-3 py-2 font-medium", children: "Title" }),
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
           "th",
           {
             className: "px-3 py-2 font-medium cursor-pointer select-none",
             onClick: () => handleSort("status"),
-            children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
+            children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
               "Status ",
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(SortIcon, { field: "status" })
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SortIcon, { field: "status" })
             ] })
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
           "th",
           {
             className: "px-3 py-2 font-medium cursor-pointer select-none",
             onClick: () => handleSort("severity"),
-            children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
+            children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
               "Severity ",
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(SortIcon, { field: "severity" })
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SortIcon, { field: "severity" })
             ] })
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("th", { className: "px-3 py-2 font-medium hidden md:table-cell", children: "Page" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("th", { className: "px-3 py-2 font-medium hidden lg:table-cell", children: "Assigned" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("th", { className: "px-3 py-2 font-medium hidden lg:table-cell", children: "Created By" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("th", { className: "px-3 py-2 font-medium hidden md:table-cell", children: "Page" }),
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("th", { className: "px-3 py-2 font-medium hidden lg:table-cell", children: "Assigned" }),
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("th", { className: "px-3 py-2 font-medium hidden lg:table-cell", children: "Created By" }),
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
           "th",
           {
             className: "px-3 py-2 font-medium cursor-pointer select-none hidden md:table-cell",
             onClick: () => handleSort("stale"),
-            children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
+            children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
               "Freshness ",
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(SortIcon, { field: "stale" })
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SortIcon, { field: "stale" })
             ] })
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
           "th",
           {
             className: "px-3 py-2 font-medium cursor-pointer select-none",
             onClick: () => handleSort("created_at"),
-            children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
+            children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1", children: [
               "Date ",
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(SortIcon, { field: "created_at" })
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SortIcon, { field: "created_at" })
             ] })
           }
         )
       ] }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("tbody", { className: "divide-y divide-gray-100", children: filteredReports.map((report) => {
+      /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("tbody", { className: "divide-y divide-gray-100", children: filteredReports.map((report) => {
         const unread = unreadCounts[report.id] || 0;
         const stale = getStaleMeta(report);
-        return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(
+        return /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(
           "tr",
           {
             className: "hover:bg-gray-50 cursor-pointer transition",
             onClick: () => setSelectedReport(report),
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("td", { className: "px-3 py-2.5 max-w-[280px]", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex items-center gap-2", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "font-medium text-gray-900 truncate", children: report.title }),
-                  unread > 0 && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "inline-flex min-w-[18px] items-center justify-center rounded-full bg-purple-100 px-1.5 text-[10px] font-bold text-purple-700", children: unread }),
-                  stale.isStale && /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiClock, { size: 10 }),
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("td", { className: "px-3 py-2.5 max-w-[280px]", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "flex items-center gap-2", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("span", { className: "font-medium text-gray-900 truncate", children: report.title }),
+                  unread > 0 && /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("span", { className: "inline-flex min-w-[18px] items-center justify-center rounded-full bg-purple-100 px-1.5 text-[10px] font-bold text-purple-700", children: unread }),
+                  stale.isStale && /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiClock, { size: 10 }),
                     "Stale ",
                     stale.ageDays,
                     "d"
                   ] })
                 ] }),
-                report.types.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "flex gap-1 mt-0.5", children: report.types.slice(0, 2).map((t) => /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+                report.types.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("div", { className: "flex gap-1 mt-0.5", children: report.types.slice(0, 2).map((t) => /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
                   "span",
                   {
                     className: "text-[0.6rem] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500",
@@ -7143,23 +8403,23 @@ function DevNotesTaskList({
                   t
                 )) })
               ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
                 "span",
                 {
                   className: `inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[report.status] || "bg-gray-100 text-gray-600"}`,
                   children: report.status
                 }
               ) }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
                 "span",
                 {
                   className: `inline-block px-2 py-0.5 rounded-full text-xs font-medium ${SEVERITY_COLORS[report.severity] || "bg-gray-100 text-gray-600"}`,
                   children: report.severity
                 }
               ) }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5 hidden md:table-cell", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "flex items-center gap-1 text-xs text-gray-500", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "truncate max-w-[140px]", children: getPageLabel(report.page_url) }),
-                onNavigateToPage && /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5 hidden md:table-cell", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("div", { className: "flex items-center gap-1 text-xs text-gray-500", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("span", { className: "truncate max-w-[140px]", children: getPageLabel(report.page_url) }),
+                onNavigateToPage && /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
                   "button",
                   {
                     type: "button",
@@ -7169,18 +8429,18 @@ function DevNotesTaskList({
                       onNavigateToPage(report.page_url, report.id);
                     },
                     title: "Go to page",
-                    children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiExternalLink, { size: 12 })
+                    children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiExternalLink, { size: 12 })
                   }
                 )
               ] }) }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5 hidden lg:table-cell text-xs text-gray-500", children: getProfileName(report.assigned_to) || "\u2014" }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5 hidden lg:table-cell text-xs text-gray-500", children: report.creator?.full_name?.split(/\s+/)[0] || getProfileName(report.created_by) || report.creator?.email?.split("@")[0] || "\u2014" }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5 hidden md:table-cell", children: stale.isStale ? /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(import_fi11.FiClock, { size: 11 }),
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5 hidden lg:table-cell text-xs text-gray-500", children: getProfileName(report.assigned_to) || "\u2014" }),
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5 hidden lg:table-cell text-xs text-gray-500", children: report.creator?.full_name?.split(/\s+/)[0] || getProfileName(report.created_by) || report.creator?.email?.split("@")[0] || "\u2014" }),
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5 hidden md:table-cell", children: stale.isStale ? /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)("span", { className: "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(import_fi14.FiClock, { size: 11 }),
                 stale.ageDays,
                 "d stale"
-              ] }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700", children: "Fresh" }) }),
-              /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("td", { className: "px-3 py-2.5 text-xs text-gray-500 whitespace-nowrap", children: formatDate(report.created_at) })
+              ] }) : /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("span", { className: "inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700", children: "Fresh" }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime18.jsx)("td", { className: "px-3 py-2.5 text-xs text-gray-500 whitespace-nowrap", children: formatDate(report.created_at) })
             ]
           },
           report.id
@@ -7241,7 +8501,8 @@ function createDevNotesClient(options) {
     const token = await options.getAuthToken();
     const headers = new Headers(init.headers || {});
     headers.set("Authorization", `Bearer ${token}`);
-    if (!headers.has("Content-Type") && init.body) {
+    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+    if (!headers.has("Content-Type") && init.body && !isFormData) {
       headers.set("Content-Type", "application/json");
     }
     const response = await fetchImpl(buildUrl(basePath, path, init.query), {
@@ -7297,6 +8558,18 @@ function createDevNotesClient(options) {
   const deleteTask = async (id) => {
     await request(`/tasks/${encodeURIComponent(id)}`, { method: "DELETE" });
   };
+  const uploadAttachment = async (file, filename, meta) => {
+    const form = new FormData();
+    form.append("file", file, filename);
+    if (meta?.pageUrl) form.append("pageUrl", meta.pageUrl);
+    if (meta?.taskId) form.append("taskId", meta.taskId);
+    const payload = await request("/attachments", {
+      method: "POST",
+      body: form
+    });
+    const attachment = payload && typeof payload === "object" && payload.attachment ? payload.attachment : payload;
+    return attachment;
+  };
   const fetchTaskTypes = async () => await request("/task-types");
   const createTaskType = async (name) => await request("/task-types", {
     method: "POST",
@@ -7319,6 +8592,7 @@ function createDevNotesClient(options) {
     getForgeStatus: () => latestForgeStatus,
     fetchTasks,
     createTask,
+    uploadAttachment,
     updateTask,
     deleteTask,
     fetchTaskTypes,
@@ -7398,6 +8672,7 @@ function createDevNotesClient(options) {
   buildCaptureContext,
   buildForgeDebugPrompt,
   calculateBugPositionFromPoint,
+  captureScreenshot,
   computeMenuRowBoxes,
   createDevNotesClient,
   deriveRouteLabelFromUrl,
@@ -7405,6 +8680,8 @@ function createDevNotesClient(options) {
   formatAiFixPayloadForCopy,
   getInitialNarrativeTab,
   getInitialTaskStatus,
+  isProofCaptureSupported,
+  isRecordingSupported,
   menuKnobStyle,
   menuPalette,
   menuPanelStyle,
@@ -7416,6 +8693,7 @@ function createDevNotesClient(options) {
   resolveBugReportCoordinates,
   resolveMenuScheme,
   shouldRequireExplicitStatusSelection,
+  startRecording,
   useBugReportPosition,
   useDevNotes
 });

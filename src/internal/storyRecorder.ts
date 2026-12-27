@@ -122,7 +122,7 @@ const describeRole = (element: HTMLElement): string => {
 const isInteractiveClickTarget = (element: HTMLElement): boolean => {
   if (
     element.closest(
-      '[data-bug-form],[data-bug-dot],[data-bug-menu],[data-pending-dot],[data-devnotes-recorder]'
+      '[data-devnotes-ui],[data-bug-form],[data-bug-dot],[data-bug-menu],[data-pending-dot],[data-devnotes-recorder]'
     )
   ) {
     return false;

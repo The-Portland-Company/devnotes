@@ -6,6 +6,7 @@ export type {
   TaskList,
   TaskCaptureContext,
   DevNotesAttachment,
+  DevNotesAppIdentity,
   DevNotesUser,
   DevNotesConfig,
   DevNotesRole,
@@ -28,11 +29,27 @@ export type {
 export { USER_STORY_TYPE_NAME } from './internal/core-types';
 import type { DevNotesAttachment } from './internal/core-types';
 
+/** Where screenshots and recordings are stored. Never carries a credential. */
+export type DevNotesAttachmentStorage = {
+  /** `custom` is a host-supplied handler; null means there is no handler. */
+  provider: 'snap-shoot-share' | 'focus-forge' | 'custom' | null;
+  /** False when there is no handler, or its server credential is missing. */
+  configured: boolean;
+};
+
 export type DevNotesCapabilities = {
   ai: boolean;
   appLink: boolean;
-  /** True when the server proxy has a proof-media upload handler configured. */
+  /**
+   * `server` when Forge credentials come from server configuration, so the app
+   * link cannot be changed from the browser. Absent for backends that implement
+   * the app-link write routes themselves.
+   */
+  appLinkManagedBy?: 'server';
+  /** True when the server proxy has a working proof-media upload handler. */
   attachments?: boolean;
+  /** Describes the attachment storage, so Settings can show its status. */
+  attachmentStorage?: DevNotesAttachmentStorage;
 };
 
 /** Structured Forge connection error surfaced by every `/api/devnotes/*` response. */
@@ -52,7 +69,8 @@ export type ForgeStatus = {
 export type DevNotesAppLinkStatus = {
   linked: boolean;
   projectName: string | null;
-  tokenLast4: string | null;
+  /** @deprecated Never sent: no part of the Forge credential leaves the server. */
+  tokenLast4?: string | null;
   linkedAt: string | null;
   projectMatched?: boolean;
   availableProjects?: DevNotesProjectSummary[];
@@ -142,9 +160,14 @@ export type DevNotesUploadContext = {
  * DevNotesAttachment enables the capture UI (advertised via the `attachments`
  * capability); omitting it leaves proof capture off.
  */
-export type DevNotesUploadHandler = (
-  ctx: DevNotesUploadContext,
-) => Promise<DevNotesAttachment>;
+export type DevNotesUploadHandler = {
+  (ctx: DevNotesUploadContext): Promise<DevNotesAttachment>;
+  /**
+   * Optional description of the storage behind the handler. Handlers shipped by
+   * this package set it; a plain function is reported as `custom` + configured.
+   */
+  storage?: DevNotesAttachmentStorage;
+};
 
 export type DevNotesServerOptions = {
   basePath?: string;

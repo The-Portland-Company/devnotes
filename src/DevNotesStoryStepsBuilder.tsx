@@ -69,7 +69,7 @@ export default function DevNotesStoryStepsBuilder({
     ]);
 
   return (
-    <div className="space-y-4">
+    <div data-devnotes-ui className="space-y-4">
       {/* Instructional guide / banner */}
       <div
         className="flex items-start gap-3 rounded-2xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-900"

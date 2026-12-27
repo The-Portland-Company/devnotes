@@ -58,7 +58,7 @@ export default function DevNotesForgeBanner({ style }: { style?: CSSProperties }
   };
 
   return (
-    <div role="alert" style={{ ...wrapStyle, ...style }}>
+    <div data-devnotes-ui role="alert" style={{ ...wrapStyle, ...style }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
         <FiAlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1, color: '#dc2626' }} />
         <span style={{ fontWeight: 500 }}>

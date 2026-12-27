@@ -49,6 +49,12 @@ type DevNotesMenuProps = {
   defaultOpen?: boolean;
 };
 
+/**
+ * @deprecated Mount `DevNotesButton` once at the application root instead. The
+ * charter (CHARTER.md, "Boundaries") does not allow DevNotes to be placed in a
+ * host app's header, sidebar, admin area or page content. Still exported, and
+ * still styled, so existing installs keep working while they migrate.
+ */
 export default function DevNotesMenu({ onViewTasks, onSettings, icon: IconComponent, position = 'bottom-right', dropdownDirection = 'down', dropdownAlign = 'start', onNavigateToPage, defaultOpen = false }: DevNotesMenuProps) {
   const {
     isEnabled,
@@ -126,6 +132,7 @@ export default function DevNotesMenu({ onViewTasks, onSettings, icon: IconCompon
   return (
     <div
       ref={menuRef}
+      data-devnotes-ui
       data-bug-menu
       data-dn-scheme={scheme}
       style={{ position: 'relative', zIndex: open ? 9995 : 'auto' }}

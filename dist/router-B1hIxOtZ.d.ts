@@ -1,5 +1,5 @@
-import { D as DevNotesCapabilities, a as DevNotesAppLinkStatus, d as DevNotesLinkAppInput } from './types-2MAsdo6u.js';
-import { h as Task, p as TaskCreateData, s as TaskType, T as TaskList, r as TaskMessage, q as TaskCreator, k as AiConversationMessage, i as TaskCaptureContext, j as AiAssistResult } from './types-CfvwsPKU.js';
+import { e as DevNotesCapabilities, f as DevNotesAppLinkStatus, u as DevNotesLinkAppInput, l as Task, x as TaskType, T as TaskList, w as TaskMessage, v as TaskCreator, o as AiConversationMessage, m as TaskCaptureContext, n as AiAssistResult } from './types--gG7lFCC.js';
+import { T as TaskCreateData } from './types-xmyDP0u-.js';
 
 type DevNotesProxyRequest = {
     method: string;

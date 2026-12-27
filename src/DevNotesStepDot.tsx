@@ -50,6 +50,7 @@ export default function DevNotesStepDot({ dot, onOpenStory }: DevNotesStepDotPro
 
   return (
     <div
+      data-devnotes-ui
       data-devnotes-step-dot
       style={{
         position: 'absolute',

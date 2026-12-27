@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   FiSearch,
   FiExternalLink,
@@ -9,6 +10,7 @@ import {
 } from 'react-icons/fi';
 import DevNotesForm from './DevNotesForm';
 import { useTaskListData, type TaskSortField } from './hooks/useTaskListData';
+import { warnOnce } from './internal/devWarn';
 
 type DevNotesTaskListProps = {
   /** Called when the user wants to navigate to the page where a report was filed */
@@ -34,11 +36,25 @@ const SEVERITY_COLORS: Record<string, string> = {
   Low: 'bg-gray-100 text-gray-600',
 };
 
+/**
+ * @deprecated Do not place this in a host page. The charter (CHARTER.md,
+ * "Boundaries") requires the task list to be opened from the launcher panel:
+ * mount `DevNotesButton` once at the application root and use its Tasks tab.
+ */
 export default function DevNotesTaskList({
   onNavigateToPage,
   onClose,
   title = 'All Tasks',
 }: DevNotesTaskListProps) {
+  // Nothing inside the package renders this component, so any render is a host's.
+  useEffect(() => {
+    warnOnce(
+      'task-list-embedded',
+      '<DevNotesTaskList /> must not be placed in a host page. Remove it and use the Tasks tab ' +
+        'of the DevNotes launcher. See CHARTER.md in @the-portland-company/devnotes.'
+    );
+  }, []);
+
   const {
     loading,
     unreadCounts,
@@ -77,7 +93,7 @@ export default function DevNotesTaskList({
   // If a report is selected, show the form
   if (selectedReport) {
     return (
-      <div className="flex flex-col h-full">
+      <div data-devnotes-ui className="flex flex-col h-full">
         <DevNotesForm
           pageUrl={selectedReport.page_url}
           xPosition={selectedReport.x_position}
@@ -106,14 +122,14 @@ export default function DevNotesTaskList({
 
   if ((loading && tasks.length === 0) || visibleReportIds === null) {
     return (
-      <div className="flex items-center justify-center py-12">
+      <div data-devnotes-ui className="flex items-center justify-center py-12">
         <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" />
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div data-devnotes-ui className="flex flex-col gap-4">
       {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-gray-900">{title}</h2>

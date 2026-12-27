@@ -6,6 +6,8 @@ import type {
   TaskMessage,
   TaskType,
   DevNotesAppLinkStatus,
+  DevNotesAttachment,
+  DevNotesAttachmentStorage,
   DevNotesCapabilities,
   DevNotesProjectSummary,
   DevNotesResolvedUser,
@@ -13,10 +15,18 @@ import type {
   DevNotesServerUser,
   TaskList,
 } from '../types';
+import { toSafeHttpUrl } from '../internal/appIdentity';
 
 const DEFAULT_BASE_PATH = '/api/devnotes';
 const DEVNOTES_META_MARKER = '[DEVNOTES_META:';
-const DEVNOTES_DEFAULT_TYPE_NAMES = ['Bug', 'Feature Request', 'UI Issue', 'Performance'];
+/** The four kinds of report the charter names. Every project offers all of them. */
+const DEVNOTES_DEFAULT_TYPE_NAMES = [
+  'Bug',
+  'Revision Request',
+  'Feature Request',
+  'General Feedback',
+];
+const PRESET_TYPE_PREFIX = 'preset:';
 const DEVNOTES_DEFAULT_TASK_LIST_NAME = 'General';
 
 type ForgeProject = DevNotesProjectSummary;
@@ -517,7 +527,32 @@ function parseLegacyDevNotesDescription(description: string): Record<string, unk
   };
 }
 
+/**
+ * Attachment links as stored on a report. Only http(s) addresses survive: they
+ * are rendered as links to every reviewer, so `javascript:` must never get in.
+ */
+function normalizeReportAttachments(value: unknown): DevNotesAttachment[] | null {
+  if (!Array.isArray(value)) return null;
+  const attachments = value.flatMap((item): DevNotesAttachment[] => {
+    const record = coerceObject(item);
+    const url = toSafeHttpUrl(record.url);
+    if (!url) return [];
+    return [
+      {
+        name: normalizeNonEmptyString(record.name) || 'Attachment',
+        url,
+        type: normalizeNonEmptyString(record.type),
+        mime_type: normalizeNonEmptyString(record.mime_type),
+        size_bytes: typeof record.size_bytes === 'number' ? record.size_bytes : null,
+        storage_provider: normalizeNonEmptyString(record.storage_provider),
+      },
+    ];
+  });
+  return attachments.length > 0 ? attachments : null;
+}
+
 function buildDevNotesReportMeta(report: Record<string, unknown>): Record<string, unknown> {
+  const attachments = normalizeReportAttachments(report.attachments);
   return {
     kind: 'report',
     version: 1,
@@ -581,6 +616,7 @@ function buildDevNotesReportMeta(report: Record<string, unknown>): Record<string
         : String(report.ai_description),
     response:
       report.response === null || report.response === undefined ? null : String(report.response),
+    ...(attachments ? { attachments } : {}),
   };
 }
 
@@ -892,11 +928,17 @@ function buildTaskListsFromMetadata(comments: DevNotesParsedComment[]): TaskList
     }));
 }
 
+const sameTypeName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The project's stored types, plus any charter preset it lacks. Projects set up
+ * before 0.8.0 lack some. Those get a fixed ID instead of a new Forge record, so
+ * reading types never writes, and servers starting together cannot add doubles.
+ */
 function buildReportTypesFromMetadata(comments: DevNotesParsedComment[]): TaskType[] {
-  return comments
+  const stored = comments
     .filter((item) => item.meta.kind === 'report_type')
-    .sort((a, b) => String(a.meta.name || '').localeCompare(String(b.meta.name || '')))
-    .map((item) => ({
+    .map((item): TaskType => ({
       id: item.id,
       name: String(item.meta.name || ''),
       is_default: normalizeForgeBoolean(item.meta.is_default),
@@ -906,6 +948,18 @@ function buildReportTypesFromMetadata(comments: DevNotesParsedComment[]): TaskTy
           : String(item.meta.created_by),
       created_at: String(item.meta.created_at || item.created_at),
     }));
+  const presets = DEVNOTES_DEFAULT_TYPE_NAMES.filter(
+    (name) => !stored.some((type) => sameTypeName(type.name, name))
+  ).map(
+    (name): TaskType => ({
+      id: `${PRESET_TYPE_PREFIX}${name.toLowerCase().replace(/ /g, '-')}`,
+      name,
+      is_default: true,
+      created_by: null,
+      created_at: new Date(0).toISOString(),
+    })
+  );
+  return [...stored, ...presets].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function buildDevNotesReportFromForgeTask(
@@ -929,6 +983,7 @@ function buildDevNotesReportFromForgeTask(
     ...(overrides || {}),
   };
 
+  const attachments = normalizeReportAttachments(combined.attachments);
   const creatorName = String(combined.creator_name || combined.created_by || '').trim();
   const creatorEmail = String(combined.creator_email || '').trim() || null;
   const createdBy = String(combined.created_by || '').trim() || `forge:${taskId}:creator`;
@@ -982,6 +1037,7 @@ function buildDevNotesReportFromForgeTask(
       combined.capture_context && typeof combined.capture_context === 'object'
         ? (combined.capture_context as TaskCaptureContext)
         : null,
+    ...(attachments ? { attachments } : {}),
     response:
       combined.response === null || combined.response === undefined ? null : String(combined.response),
     status,
@@ -1462,13 +1518,25 @@ async function ensureDevNotesProjectDefaults(
   return parsed;
 }
 
+/** Copies only the two public fields, so a handler can never leak a secret here. */
+function describeAttachmentStorage(
+  handler: DevNotesServerOptions['uploadAttachment'],
+): DevNotesAttachmentStorage {
+  if (typeof handler !== 'function') return { provider: null, configured: false };
+  if (!handler.storage) return { provider: 'custom', configured: true };
+  return { provider: handler.storage.provider, configured: handler.storage.configured === true };
+}
+
 function buildCapabilities(
   options?: Pick<DevNotesServerOptions, 'uploadAttachment'>,
 ): DevNotesCapabilities {
+  const attachmentStorage = describeAttachmentStorage(options?.uploadAttachment);
   return {
     ai: false,
     appLink: true,
-    attachments: typeof options?.uploadAttachment === 'function',
+    appLinkManagedBy: 'server',
+    attachments: attachmentStorage.configured,
+    attachmentStorage,
   };
 }
 
@@ -1480,7 +1548,6 @@ function buildAppLinkStatus(
     return {
       linked: false,
       projectName: context.projectName,
-      tokenLast4: null,
       linkedAt: null,
       projectMatched: false,
       availableProjects: [],
@@ -1492,7 +1559,6 @@ function buildAppLinkStatus(
     return {
       linked: true,
       projectName: context.projectName,
-      tokenLast4: context.pat.slice(-4),
       linkedAt: null,
       projectMatched: false,
       availableProjects: [],
@@ -1503,7 +1569,6 @@ function buildAppLinkStatus(
   return {
     linked: true,
     projectName: context.projectName,
-    tokenLast4: context.pat.slice(-4),
     linkedAt: null,
     projectMatched: discovery.matched,
     availableProjects: discovery.matched ? [] : discovery.projects,
@@ -1561,7 +1626,10 @@ export function createDevNotesServerHandler(options: DevNotesServerOptions) {
     // consumes the request body. The host's uploadAttachment handler parses the
     // multipart request and stores the file (e.g. to the org's storage account).
     if (slug[0] === 'attachments' && method === 'POST') {
-      if (typeof options.uploadAttachment !== 'function') {
+      if (
+        typeof options.uploadAttachment !== 'function' ||
+        !describeAttachmentStorage(options.uploadAttachment).configured
+      ) {
         return await jsonResponse(
           request,
           options.corsHeaders,
@@ -2038,6 +2106,14 @@ export function createDevNotesServerHandler(options: DevNotesServerOptions) {
       }
 
       if (isTaskTypeResource(resource) && method === 'POST' && !resourceId) {
+        // A stored copy of a preset would hide it and orphan reports that use it.
+        const preset = buildReportTypesFromMetadata(metadataComments).find(
+          (type) =>
+            type.id.startsWith(PRESET_TYPE_PREFIX) &&
+            sameTypeName(type.name, String(body.name || ''))
+        );
+        if (preset) return await jsonResponse(request, options.corsHeaders, preset);
+
         const created = await createForgeProjectComment(forgeContext, project.id, '', {
           kind: 'report_type',
           name: String(body.name || '').trim(),
@@ -2056,6 +2132,14 @@ export function createDevNotesServerHandler(options: DevNotesServerOptions) {
       }
 
       if (isTaskTypeResource(resource) && resourceId && method === 'DELETE') {
+        if (decodeURIComponent(resourceId).startsWith(PRESET_TYPE_PREFIX)) {
+          return await jsonResponse(
+            request,
+            options.corsHeaders,
+            { error: 'Preset types cannot be deleted.' },
+            400
+          );
+        }
         await deleteForgeProjectComment(forgeContext, decodeURIComponent(resourceId));
         return await jsonResponse(request, options.corsHeaders, { success: true });
       }
