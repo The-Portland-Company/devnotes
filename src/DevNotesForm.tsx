@@ -570,7 +570,7 @@ export default function DevNotesForm({
   }, [appLinkStatus?.projectDiscovery?.baseUrl, existingReport?.id]);
 
   useEffect(() => {
-    setReportPageUrl(existingReport?.page_url || pageUrl);
+    setReportPageUrl(normalizePageUrl(existingReport?.page_url || pageUrl));
   }, [existingReport?.page_url, pageUrl]);
 
   useEffect(() => {

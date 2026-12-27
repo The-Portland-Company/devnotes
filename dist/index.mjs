@@ -3990,7 +3990,7 @@ function DevNotesForm({
     return `${baseUrl.replace(/\/+$/, "")}/tasks/${encodeURIComponent(existingReport.id)}`;
   }, [appLinkStatus?.projectDiscovery?.baseUrl, existingReport?.id]);
   useEffect6(() => {
-    setReportPageUrl(existingReport?.page_url || pageUrl);
+    setReportPageUrl(normalizePageUrl(existingReport?.page_url || pageUrl));
   }, [existingReport?.page_url, pageUrl]);
   useEffect6(() => {
     if (!existingReport?.task_list_id && defaultTaskListId && !taskListId) {

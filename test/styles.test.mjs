@@ -72,3 +72,16 @@ test('scoping keeps pseudo-elements last and drops rules for the page itself', (
     '.a:is([data-devnotes-ui],[data-devnotes-ui] *)::before{width:16px}@keyframes x{to{top:0}}'
   );
 });
+
+test('DevNotes is hidden when the host page is printed', () => {
+  const hidden = [];
+  root.walkAtRules('media', (media) => {
+    if (media.params !== 'print') return;
+    media.walkRules((rule) => {
+      rule.walkDecls('display', (decl) => {
+        if (decl.value === 'none' && decl.important) hidden.push(rule.selector);
+      });
+    });
+  });
+  assert.deepEqual(hidden, ['[data-devnotes-ui]:not([data-devnotes-ui] *)']);
+});

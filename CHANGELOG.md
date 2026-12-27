@@ -37,6 +37,7 @@ DevNotes now has a charter (`CHARTER.md`): it is an overlay on top of an app, ne
 
 - Links to screenshots and recordings are now saved with the report. Before, a new report lost them.
 - The Express handler accepts file uploads. Before, it dropped the file.
+- DevNotes no longer appears when the host page is printed.
 - `openReportId` opens the report even when "Show Tasks Always" is off.
 
 ### Security

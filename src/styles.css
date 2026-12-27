@@ -255,3 +255,10 @@ html.dark [data-bug-menu],
 [data-bug-menu] [data-menu-item]:focus-visible {
   background-color: var(--dn-menu-hover) !important;
 }
+
+/* DevNotes is never part of what the host app prints (invoices, labels). */
+@media print {
+  [data-devnotes-ui]:not([data-devnotes-ui] *) {
+    display: none !important;
+  }
+}
